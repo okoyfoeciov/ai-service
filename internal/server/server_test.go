@@ -393,7 +393,10 @@ func TestAskStreamsAnswerFromQuestionAndContext(t *testing.T) {
 	req.Host = "127.0.0.1:8770"
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
+	vietnam := time.FixedZone("UTC+7", 7*60*60)
+	before := time.Now().In(vietnam).Format("2 January 2006")
 	s.ServeHTTP(rec, req)
+	after := time.Now().In(vietnam).Format("2 January 2006")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d, want 200 (body %q)", rec.Code, rec.Body.String())
@@ -406,10 +409,15 @@ func TestAskStreamsAnswerFromQuestionAndContext(t *testing.T) {
 		t.Fatalf("stream does not end with done: %q", out)
 	}
 	promptReq, _ := m.body.Load().(string)
-	for _, want := range []string{"What does charge mean here?", "The officer will charge the suspect at noon."} {
+	for _, want := range []string{"What does charge mean here?", "The officer will charge the suspect at noon.", "# TIME ZONE"} {
 		if !strings.Contains(promptReq, want) {
 			t.Errorf("model request missing %q", want)
 		}
+	}
+	// The handler passes the request's own time: the prompt names today's
+	// date in Vietnam (either side of a midnight that falls mid-request).
+	if !strings.Contains(promptReq, before+", ") && !strings.Contains(promptReq, after+", ") {
+		t.Errorf("model request does not carry the current Vietnam date (%s)", after)
 	}
 }
 

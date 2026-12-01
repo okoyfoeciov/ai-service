@@ -212,7 +212,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	p := prompt.BuildAskWeb(body.Question, body.Items, body.Contexts, body.History, len(images), timeline)
+	p := prompt.BuildAskWeb(body.Question, body.Items, body.Contexts, body.History, len(images), timeline, start)
 	// The image tools are client tools: the main model decides whether to call
 	// them, and the backend executes Brave when it does. They are available on
 	// both Ask choices because they are not the provider's web search. Without
