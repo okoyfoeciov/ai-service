@@ -8,7 +8,11 @@
 // are not flagged; each passage is judged by its kind of writing (informal
 // journal by default; work email, essay, chat message, fiction); and a
 // non-native wording that reads as a possible choice of style is still
-// reported, with a reason that starts "unusual, fine if deliberate:".
+// reported, with a reason that starts "unusual, fine if deliberate:". Since
+// 2026-12-10 it also leaves alone a deliberate metaphor or simile in any kind
+// of writing and a phrase natives use less often than another, resolves doubt
+// about naturalness towards no issue, and makes a naturalness reason name
+// what natives say instead.
 // TestPromptParity pins the rendered prompt byte for byte. A request may also
 // carry the conversation the entry is the latest message of (comart's Ask
 // card); conversation.txt is then inserted before the entry and the earlier

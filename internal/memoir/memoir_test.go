@@ -12,8 +12,8 @@ import (
 // check.txt (see the package comment for how it differs from the owner's
 // language-check rule).
 const (
-	checkLen      = 10431
-	checkSHA      = "200475606bdd54d4696fdb8f30e2e3d6e420a16c3d519f38e1cd85a02b134478"
+	checkLen      = 12552
+	checkSHA      = "393129a63658a6da231a77f413b8526fea0c956adb6d7e0b41976b3ed7fac78f"
 	parityTag     = "K4FZZZX"
 	parityCheckIn = "Yesterday I go to office at morning.\n\nRain. Coffee."
 )
@@ -87,10 +87,11 @@ func TestSanityFloor(t *testing.T) {
 }
 
 // TestCheckPromptFollowsLanguageRule: check.txt follows the owner's language
-// check rule (~/.claude/CLAUDE.md): every mistake, correct-but-unnatural
-// phrasing included, no cap on the count and no register exemption.
+// check rule (~/.claude/CLAUDE.md): every mistake, phrasing natives do not
+// use included, and no cap on the count. Since 2026-12-10 it also says, next
+// to that instruction, that a phrase natives do use is never a mistake.
 func TestCheckPromptFollowsLanguageRule(t *testing.T) {
-	for _, want := range []string{"still flag it", "however many there are"} {
+	for _, want := range []string{"still flag it", "however many there are", "A phrase native speakers do use is never a mistake", "doubt about whether a phrase is natural means no issue"} {
 		if !strings.Contains(checkTmpl, want) {
 			t.Errorf("check prompt lacks %q", want)
 		}
