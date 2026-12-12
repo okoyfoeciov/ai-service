@@ -156,10 +156,7 @@ func (s *Server) handleMemoirCheck(w http.ResponseWriter, r *http.Request) {
 		if it.Original == "" || it.Suggestion == "" {
 			continue
 		}
-		it.Category = strings.ToLower(strings.Join(strings.Fields(it.Category), "_"))
-		if it.Category == "" {
-			it.Category = "grammar"
-		}
+		it.Category = memoir.NormalizeCategory(it.Category, it.Reason)
 		issues = append(issues, it)
 		if len(issues) >= memoir.CheckMaxIssues {
 			break

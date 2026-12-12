@@ -12,7 +12,25 @@
 // 2026-12-10 it also leaves alone a deliberate metaphor or simile in any kind
 // of writing and a phrase natives use less often than another, resolves doubt
 // about naturalness towards no issue, and makes a naturalness reason name
-// what natives say instead.
+// what natives say instead. Since 2026-12-12 it names its standard: edited
+// American prose, what good writers publish in their own voice in journalism,
+// essays and the narration of novels. That is neither a grammar textbook nor
+// casual speech. A construction such writers use although a textbook rule
+// forbids it is never flagged (a present-tense if-clause with "would" for an
+// open condition, "if I was", "who" for "whom"); a learner error that looks
+// like one still is ("If I am you, I would quit", "If I would have known"),
+// and so is a habit of casual speech an editor corrects ("less people",
+// "there's two ways", "me and my sister went"), in a chat message too. A
+// pronunciation spelling ("gonna", "kinda") is written out in the journal and
+// left alone in a chat message or quoted speech, which reverses the 2026-11-18
+// rule that it was correct there. The author wants general American English
+// only, so a British spelling, word or construction and a regional American
+// form a national newspaper would not print ("y'all", "might could") are
+// reported, but not as errors: they are correct English somewhere else. They
+// get a tenth category, not_general_american, never one of the other nine,
+// and a reason that starts "British:" or "regional:", so a client can show
+// them as "not General American English" instead of as a mistake. A form both
+// varieties accept ("towards", "grey") is left alone.
 // TestPromptParity pins the rendered prompt byte for byte. A request may also
 // carry the conversation the entry is the latest message of (comart's Ask
 // card); conversation.txt is then inserted before the entry and the earlier
@@ -230,12 +248,37 @@ func BuildCheckPromptInConversation(content string, turns []Turn) string {
 // Check results
 // ---------------------------------------------------------------------------
 
-// CheckIssue is one fix from the model.
+// CheckIssue is one fix from the model. Category is one of the ten words
+// check.txt lists (grammar, spelling, word_choice, preposition, article,
+// tense, naturalness, punctuation, word_order, not_general_american); the
+// parser does not validate it.
 type CheckIssue struct {
 	Category   string `json:"category"`
 	Original   string `json:"original"`
 	Suggestion string `json:"suggestion"`
 	Reason     string `json:"reason"`
+}
+
+// CategoryNotGeneralAmerican marks a British or regional American form:
+// correct English, only not the general American English the author wants. A
+// client must not show it as an error.
+const CategoryNotGeneralAmerican = "not_general_american"
+
+// NormalizeCategory returns the category a client is sent: lower case, words
+// joined by "_", and "grammar" when the model gave none. A reason that starts
+// "British:" or "regional:" decides the category whatever the model picked,
+// because check.txt reserves those prefixes for not_general_american and a
+// British form filed under "spelling" would reach the author as a plain error.
+func NormalizeCategory(category, reason string) string {
+	r := strings.ToLower(strings.TrimSpace(reason))
+	if strings.HasPrefix(r, "british:") || strings.HasPrefix(r, "regional:") {
+		return CategoryNotGeneralAmerican
+	}
+	c := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(category, "-", " ")), "_"))
+	if c == "" {
+		return "grammar"
+	}
+	return c
 }
 
 // CheckResult is a parsed model reply: the corrected entry and its issues.
