@@ -12,8 +12,8 @@ import (
 // check.txt (see the package comment for how it differs from the owner's
 // language-check rule).
 const (
-	checkLen      = 21183
-	checkSHA      = "bd4727aac864659faf92bc258358cdd24b7ebd56ac24f84c4b9acb152c77f997"
+	checkLen      = 21323
+	checkSHA      = "71968bd3ebd08434b8e3bc6478969f979de45d091c86292b003729306ce5c7e2"
 	parityTag     = "K4FZZZX"
 	parityCheckIn = "Yesterday I go to office at morning.\n\nRain. Coffee."
 )
@@ -76,8 +76,12 @@ func TestParseCheck(t *testing.T) {
 
 // TestNormalizeCategory: the category is lower-cased and joined with "_", an
 // empty one is "grammar", and a reason that starts "British:" or "regional:"
-// always yields not_general_american, so a British form never reaches a client
-// as a plain error.
+// (or "British English:", "regional American:"), after any white space, quote
+// or markdown, always yields not_general_american, so a British form never
+// reaches a client as a plain error. So does a category the model named
+// another way ("British English"). The colon is required, and a reason that
+// starts with a real error keeps that error's category even when it goes on
+// to name a British form.
 func TestNormalizeCategory(t *testing.T) {
 	for _, c := range []struct{ category, reason, want string }{
 		{"tense", "past tense needed here", "tense"},
@@ -89,6 +93,44 @@ func TestNormalizeCategory(t *testing.T) {
 		{"spelling", "British: American spelling is 'color'", CategoryNotGeneralAmerican},
 		{"preposition", " regional: general American says 'in line'", CategoryNotGeneralAmerican},
 		{"spelling", "'recieve' is misspelled", "spelling"},
+		// A real error and a British form in one span: the real error leads.
+		{"tense", "past tense needed; British: American spelling is 'realize'", "tense"},
+		// Leading white space, a byte order mark, quotes and markdown.
+		{"spelling", "**British:** American spelling is 'color'", CategoryNotGeneralAmerican},
+		{"spelling", "\"British: American spelling is 'color'\"", CategoryNotGeneralAmerican},
+		{"spelling", "\uFEFFBritish: American spelling is 'color'", CategoryNotGeneralAmerican},
+		{"spelling", "\u00A0British: American spelling is 'color'", CategoryNotGeneralAmerican},
+		{"spelling", "“British: American spelling is 'color'”", CategoryNotGeneralAmerican},
+		{"spelling", "‘British: American spelling is 'color'’", CategoryNotGeneralAmerican},
+		{"spelling", "'British: American spelling is 'color''", CategoryNotGeneralAmerican},
+		{"preposition", "_regional:_ general American says 'in line'", CategoryNotGeneralAmerican},
+		{"preposition", "`regional:` general American says 'in line'", CategoryNotGeneralAmerican},
+		{"preposition", " \t* regional: general American says 'in line'", CategoryNotGeneralAmerican},
+		// The longer prefixes, in any case.
+		{"spelling", "British English: American spelling is 'color'", CategoryNotGeneralAmerican},
+		{"spelling", "BRITISH ENGLISH: American spelling is 'color'", CategoryNotGeneralAmerican},
+		{"word_choice", "regional American: general American says 'you all'", CategoryNotGeneralAmerican},
+		{"word_choice", "Regional american: general American says 'you all'", CategoryNotGeneralAmerican},
+		// Other names for the category.
+		{"british", "", CategoryNotGeneralAmerican},
+		{"British English", "American spelling is 'color'", CategoryNotGeneralAmerican},
+		{"Regional", "", CategoryNotGeneralAmerican},
+		{"regional-american", "", CategoryNotGeneralAmerican},
+		{"Regional English", "", CategoryNotGeneralAmerican},
+		{"non_general_american", "", CategoryNotGeneralAmerican},
+		{"Not General American English", "", CategoryNotGeneralAmerican},
+		// Not a prefix, not an alias: the category stays.
+		{"spelling", "British needs a capital", "spelling"},
+		{"spelling", "British English needs a capital", "spelling"},
+		{"word_choice", "regional American usage, 'you all' in print", "word_choice"},
+		{"word_choice", "Britishism: natives say 'truck'", "word_choice"},
+		{"spelling", "UK: American spelling is 'color'", "spelling"},
+		{"spelling", "> British: American spelling is 'color'", "spelling"},
+		{"american_english", "", "american_english"},
+		{"uk", "", "uk"},
+		{"British spelling", "", "british_spelling"},
+		{"", "", "grammar"},
+		{"  ", "\uFEFF", "grammar"},
 	} {
 		if got := NormalizeCategory(c.category, c.reason); got != c.want {
 			t.Errorf("NormalizeCategory(%q, %q) = %q, want %q", c.category, c.reason, got, c.want)
@@ -115,9 +157,11 @@ func TestSanityFloor(t *testing.T) {
 // 2026-12-12 the measure of "in use" is what good writers publish (edited
 // American prose), not what native speakers say, and a habit of casual speech
 // is a mistake. A British or regional American form is reported under its own
-// category, not_general_american, because it is not wrong English.
+// category, not_general_american, because it is not wrong English; an issue
+// that holds both such a form and a real error starts its reason with the real
+// error, so NormalizeCategory keeps it an error.
 func TestCheckPromptFollowsLanguageRule(t *testing.T) {
-	for _, want := range []string{"still flag it", "however many there are", "Your standard is edited American prose", "A wording good writers do use is never a mistake", "Judge any other habit of speech by the same test", "doubt about whether a phrase is natural means no issue", "exactly one of these ten words", "with category not_general_american and never with another category"} {
+	for _, want := range []string{"still flag it", "however many there are", "Your standard is edited American prose", "A wording good writers do use is never a mistake", "Judge any other habit of speech by the same test", "doubt about whether a phrase is natural means no issue", "exactly one of these ten words", "with category not_general_american and never with another category", "the reason starts with the real error, never with \"British:\" or \"regional:\""} {
 		if !strings.Contains(checkTmpl, want) {
 			t.Errorf("check prompt lacks %q", want)
 		}

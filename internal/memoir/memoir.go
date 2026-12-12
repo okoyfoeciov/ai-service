@@ -30,7 +30,11 @@
 // get a tenth category, not_general_american, never one of the other nine,
 // and a reason that starts "British:" or "regional:", so a client can show
 // them as "not General American English" instead of as a mistake. A form both
-// varieties accept ("towards", "grey") is left alone.
+// varieties accept ("towards", "grey") is left alone. When such a form and a
+// real error share one span, the issue takes the real error's category and its
+// reason starts with the real error, never with "British:" or "regional:",
+// because NormalizeCategory files any reason that starts that way under
+// not_general_american.
 // TestPromptParity pins the rendered prompt byte for byte. A request may also
 // carry the conversation the entry is the latest message of (comart's Ask
 // card); conversation.txt is then inserted before the entry and the earlier
@@ -49,6 +53,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -251,7 +256,8 @@ func BuildCheckPromptInConversation(content string, turns []Turn) string {
 // CheckIssue is one fix from the model. Category is one of the ten words
 // check.txt lists (grammar, spelling, word_choice, preposition, article,
 // tense, naturalness, punctuation, word_order, not_general_american); the
-// parser does not validate it.
+// parser does not validate it, and the server passes it through
+// NormalizeCategory before a client sees it.
 type CheckIssue struct {
 	Category   string `json:"category"`
 	Original   string `json:"original"`
@@ -264,19 +270,48 @@ type CheckIssue struct {
 // client must not show it as an error.
 const CategoryNotGeneralAmerican = "not_general_american"
 
+// notGeneralAmericanPrefixes are the reason prefixes, lower-cased, that file
+// an issue under not_general_american. The colon is part of each: "British
+// needs a capital" is not one.
+var notGeneralAmericanPrefixes = []string{"british:", "british english:", "regional:", "regional american:"}
+
+// notGeneralAmericanAliases are other names, normalized, a model may give
+// not_general_american.
+var notGeneralAmericanAliases = map[string]bool{
+	"british": true, "british_english": true, "regional": true,
+	"regional_american": true, "regional_english": true,
+	"non_general_american": true, "not_general_american_english": true,
+}
+
+// reasonLead reports whether r may come before a reason's prefix: white space
+// (a no-break space included), a byte order mark, an opening quote or a
+// markdown mark.
+func reasonLead(r rune) bool {
+	return unicode.IsSpace(r) || r == '\uFEFF' || strings.ContainsRune("\"'“‘*_`", r)
+}
+
 // NormalizeCategory returns the category a client is sent: lower case, words
 // joined by "_", and "grammar" when the model gave none. A reason that starts
-// "British:" or "regional:" decides the category whatever the model picked,
-// because check.txt reserves those prefixes for not_general_american and a
-// British form filed under "spelling" would reach the author as a plain error.
+// "British:" or "regional:" (or "British English:", "regional American:", in
+// any case, after leading white space, quotes or a * _ ` mark) decides the category
+// whatever the model picked, because check.txt reserves those prefixes for
+// not_general_american and a British form filed under "spelling" would reach
+// the author as a plain error. So a reason that names both a real error and a
+// British form must start with the real error. A category the model named
+// another way ("British English", "regional") is not_general_american too.
 func NormalizeCategory(category, reason string) string {
-	r := strings.ToLower(strings.TrimSpace(reason))
-	if strings.HasPrefix(r, "british:") || strings.HasPrefix(r, "regional:") {
-		return CategoryNotGeneralAmerican
+	r := strings.ToLower(strings.TrimLeftFunc(reason, reasonLead))
+	for _, p := range notGeneralAmericanPrefixes {
+		if strings.HasPrefix(r, p) {
+			return CategoryNotGeneralAmerican
+		}
 	}
 	c := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(category, "-", " ")), "_"))
 	if c == "" {
 		return "grammar"
+	}
+	if notGeneralAmericanAliases[c] {
+		return CategoryNotGeneralAmerican
 	}
 	return c
 }
