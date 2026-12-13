@@ -1,7 +1,7 @@
 # ai-service
 
 A small localhost **LLM backend**: one static Go binary on `127.0.0.1:8770`,
-speaking JSON and SSE. It has four clients:
+speaking JSON and SSE. It has three clients:
 
 - the **comart Chrome extension** (`~/comart/chrome`): word
   explanations and pronunciations (its microphone was removed on 2026-11-21);
@@ -9,11 +9,9 @@ speaking JSON and SSE. It has four clients:
   transcription through `POST /api/transcribe/stream`, streamed by its
   Electron main process, and the card's writing check, Ask and screenshots;
 - **Cairn's Memoir tab** (`~/cairn`, `src/memoir.ts`): proofreading of
-  journal entries;
-- **daily-dictation** (`~/daily-dictation`): verbatim transcripts through
-  `POST /api/transcribe-verbatim`.
+  journal entries.
 
-**There is no UI here.** All four clients carry their own UI. `GET /`
+**There is no UI here.** All three clients carry their own UI. `GET /`
 answers one line of plain text and nothing else. Do not add a template, a
 static directory or an `embed` back: a served copy of a client would have to be
 kept in step with the real one by hand.
@@ -21,9 +19,9 @@ kept in step with the real one by hand.
 The comart API is deliberately stable: no CORS, no auth, and only the routes
 the clients actually call. `/api/ask` is the desktop app's spoken-question route, and
 `/api/screenshot` is its screen-capture route on Linux and macOS (the image is kept here
-under an id and released by the client); Memoir's `/api/memoir/check` and
-daily-dictation's `/api/transcribe-verbatim` are the other deliberate
-additions. Change a route only together with the client that calls it.
+under an id and released by the client); Memoir's `/api/memoir/check` is the
+other deliberate addition. Change a route only together with the client that
+calls it.
 
 ## Routes
 
@@ -37,17 +35,13 @@ additions. Change a route only together with the client that calls it.
 | `POST /api/screenshot` | comart (desktop app) | Linux/GNOME and macOS (other platforms answer 501; macOS needs Screen Recording permission for the service in System Settings → Privacy & Security). Opens the desktop's interactive area selection (the GNOME portal, or macOS `screencapture -i -s`; one drag, captured on mouse release), stores the image in memory under an unguessable id, and returns `{"id", "thumb", "width", "height"}`. The full image never leaves the backend; the client keeps the id and a small thumbnail. The capture file is deleted as soon as it is read, including on a failed or oversized read; on macOS it lives in a private temp directory that is removed on every path, a second request while a selection is open gets 429 (not 409, which comart reads as a cancel), and ending the request kills `screencapture`. One Ask card is capped at 10 screenshots and 8 MiB of base64; images are scaled to a 1200px long edge (PNG under 512 KiB, otherwise JPEG) to keep each request within the Ask models' image limits. |
 | `POST /api/screenshot/release` | comart (desktop app) | Deletes screenshots by id: `{"ids":[…]}`. Called when a non-Ask Stop discards a take and when the Ask card (the parent of every round) closes. Idempotent; a two-hour idle TTL is the backstop. |
 | `POST /api/transcribe/stream` | comart (desktop app, its Electron main process) | The body is one recording streamed while it is made (`audio/*` or `video/*`). Sends it to the selected provider's live API: AssemblyAI `/v1/transcribe/live` or Deepgram `wss://api.deepgram.com/v1/listen`, with `ffmpeg` decoding the WebM/Opus stream to PCM. Answer: `{"text": …}`, plus `"first_word_ms"` and `"last_word_ms"` (milliseconds from the first sample) when the provider aligned the words — AssemblyAI does, and comart cuts the microphone clip's lead-in/lead-out there. Optional query `timestamps`: exactly `0` or `false` asks AssemblyAI for `"timestamps": false` and the answer is `{"text": …}` only; no query or any other value (`FALSE`, `off`, …) keeps the word timings. Optional query `words`: exactly `1` adds `"words": [{"text", "start_ms", "end_ms"}, …]`, every word in transcript order and in the same time base, from either provider (a word the provider could not align has `text` only; at most 2000; `[]` when there are none, which on AssemblyAI is a take where nothing was heard, while Deepgram answers such a take with its usual 502 `deepgram returned no transcript`), and asks AssemblyAI for timestamps even beside `timestamps=0`; comart's listening card loops a word or a phrase of the clip with it. Any other value, or none, leaves the answer byte for byte as before. Deepgram ignores `timestamps` (its answer never has `first_word_ms` or `last_word_ms`), and its request is the same with or without `words`. |
-| `POST /api/transcribe-verbatim` | daily-dictation | Multipart field `audio` (one segment file). Sends it to OpenRouter's MAI-Transcribe-2 (verbatim, word timestamps) and returns `{"lines": […], "words": […]}` with seconds timings. |
 | `POST /api/memoir/check` | Cairn; comart (desktop app) | Proofreads an entry (`{"content": …}`, max 12000 UTF-16 code units). Optional `"context": [{"question", "answer"}, …]`: the conversation the entry is the latest message of, oldest first, read for meaning and never checked (comart's Ask card; the newest turns within 24000 UTF-16 code units are kept). Plain JSON. |
 
 The Memoir route does not stream: the client renders the finished result, so
 the server collects the whole answer and replies once.
 
 On an AssemblyAI transcription error the response carries `assemblyAIStatus`
-and `retryAfter`; Deepgram errors carry the provider detail in `detail`. The
-verbatim route carries `openRouterStatus`; it also keeps the historical
-`azureStatus` field with the same value because daily-dictation already
-classifies permanent vs retryable failures from it.
+and `retryAfter`; Deepgram errors carry the provider detail in `detail`.
 
 ## Install, update, uninstall
 
@@ -78,7 +72,6 @@ the build, the env file and the restart):
    For each missing credential it asks in a hidden prompt:
    `ASSEMBLYAI_API_KEY` and/or `DEEPGRAM_API_KEY` for `/api/transcribe/stream`
    (at least one is required),
-   `OPENROUTER_TRANSCRIBE_API_KEY` for `/api/transcribe-verbatim` (optional),
    `OPENROUTER_API_KEY` and/or `CLAUDE_API_KEY` for `/api/explain`;
    `ASK_CLAUDE_API_KEY` and/or `ASK_OPENROUTER_API_KEY`; the optional
    `BRAVE_SEARCH_API_KEY` for Ask's native image tools; and
@@ -86,8 +79,7 @@ the build, the env file and the restart):
    dialog, or a hidden terminal prompt without a display. For the transcribe
    providers it asks for AssemblyAI first; an empty answer there moves on to
    Deepgram, and an empty answer for either optional provider just leaves it
-   out. An empty answer for `OPENROUTER_TRANSCRIBE_API_KEY` leaves verbatim
-   unconfigured. For explain, OpenRouter is asked first; an empty answer there
+   out. For explain, OpenRouter is asked first; an empty answer there
    moves on to Claude. For ask, Claude is asked first; an empty answer there
    moves on to OpenRouter. Each Claude or OpenRouter ask key gives one
    web-enabled (search + fetch) tray choice. If only some of a route's
@@ -103,8 +95,7 @@ the build, the env file and the restart):
    to PCM.
    It never prints a key. Required keys are enforced here: if you cancel, enter
    nothing for a required key, or no prompt can be shown, `install.sh` stops
-   before step 4 and does not (re)start the service. An empty
-   `OPENROUTER_TRANSCRIBE_API_KEY` only skips verbatim. It also stops if a key
+   before step 4 and does not (re)start the service. It also stops if a key
    contains a space, quote, backslash, `$` or backtick.
 4. Writes the service definition, lints it (`plutil -lint` or
    `systemd-analyze --user verify`) and (re)starts the service.
@@ -231,7 +222,6 @@ defaults `CACHE_DB` to a path in this folder, and `exec`s
 | --- | --- | --- |
 | `ASSEMBLYAI_API_KEY` | (empty) | Secret. AssemblyAI key for Universal-3.6 Pro. Set this and/or `DEEPGRAM_API_KEY`; at least one is required. The streaming path sends the recording to `sync.assemblyai.com/v1/transcribe/live`, with `ffmpeg` decoding MediaRecorder WebM/MP4 to 16 kHz mono PCM. |
 | `DEEPGRAM_API_KEY` | (empty) | Secret. Deepgram key for Nova-3 live transcription. Set this and/or `ASSEMBLYAI_API_KEY`; at least one is required. The stream goes to `wss://api.deepgram.com/v1/listen`; `ffmpeg` decodes MediaRecorder WebM/MP4 to 16 kHz mono PCM. |
-| `OPENROUTER_TRANSCRIBE_API_KEY` | (empty) | Secret. OpenRouter key for MAI-Transcribe-2 on `/api/transcribe-verbatim` only. It is separate from `OPENROUTER_API_KEY` (that one is `/api/explain`'s), so each route keeps its own key. |
 | `OPENROUTER_API_KEY` | (empty) | Secret. OpenRouter key for `/api/explain`. It adds one explain choice: GPT-6.2 Sol (OpenAI fast tier). Set this and/or `CLAUDE_API_KEY`; the tray picker chooses. |
 | `CLAUDE_API_KEY` | (empty) | Secret. Claude Platform (`api.anthropic.com`) key for `/api/explain`. Set this and/or `OPENROUTER_API_KEY`; with both, the tray picker chooses. |
 | `ASK_CLAUDE_API_KEY` | (empty) | Secret. Claude Platform (`api.anthropic.com`) key for `/api/ask`. It adds the Claude search + fetch choice to the ask tray. Set this and/or `ASK_OPENROUTER_API_KEY`; any additional key adds its own choice(s). Separate from `CLAUDE_API_KEY` (that one is `/api/explain`'s), though it may hold the same key. |
@@ -253,14 +243,6 @@ per fetch; OpenRouter Exa, up to 10 results and two searches per request, plus
 two fetches with 30k tokens each). There are no `*_EFFORT`,
 `*_REASONING_EFFORT` or `EXPLAIN_REASONING_TOKENS` settings; leftover lines
 from older installs are ignored.
-
-**OpenRouter verbatim formats.** OpenRouter's STT endpoint takes base64 JSON,
-not multipart. MAI-Transcribe-2 is served by Azure, so OpenRouter caps uploads at
-**25 MB** per request. `/api/transcribe-verbatim` sends daily-dictation's file
-as-is in WAV, MP3, FLAC, M4A, OGG, WebM or AAC format; its 25 MB cap is about
-26 minutes of 128 kbps MP3. OpenRouter also documents a 60-second upstream
-processing deadline. MAI is roughly 300× real-time, so the 50–100 s clips
-daily-dictation sends finish far below it; chunk anything much longer.
 
 **AssemblyAI streaming.** `ASSEMBLYAI_API_KEY` is the `/api/transcribe/stream`
 provider. It uses AssemblyAI's native
@@ -411,8 +393,8 @@ server at start; the service manager retries every 10 s and the error is in
 `logs/ai-service.log`.
 
 After an edit, restart the service. A missing API key is only a warning at
-start: `/api/transcribe-verbatim` answers 500, `/api/explain` and `/api/ask`
-send an `error` event and `/api/memoir/check` answers 503, each naming the
+start: `/api/explain` and `/api/ask` send an `error` event and
+`/api/memoir/check` answers 503, each naming the
 missing key(s), until one is set. `/api/transcribe/stream` is the exception: without either
 `ASSEMBLYAI_API_KEY` or `DEEPGRAM_API_KEY` the service refuses to start.
 
@@ -426,9 +408,8 @@ manager keeps retrying every 10 s) when a route has no usable provider:
 - the retired `GROQ_API_KEY` or `GROQ_MODEL` is still set. Groq was removed when
   `/api/transcribe/stream` moved to AssemblyAI and Deepgram;
 - the retired `MAI_TRANSCRIBE_API_KEY`, `AZURE_SPEECH_KEY` or
-  `AZURE_SPEECH_ENDPOINT` is still set. MAI-Transcribe-2 now goes through
-  OpenRouter, and `/api/transcribe-verbatim` reads
-  `OPENROUTER_TRANSCRIBE_API_KEY`;
+  `AZURE_SPEECH_ENDPOINT` is still set (MAI-Transcribe-2 and
+  `/api/transcribe-verbatim` were removed);
 - `MEMOIR_CLAUDE_API_KEY` is set and `MEMOIR_MODEL` is not a `claude-…` id.
 
 Why: with multiple possible providers it is easy to believe one model answers while
@@ -530,8 +511,7 @@ answer 415 otherwise:
 
 - `application/json` on `/api/explain`, `/api/ask`, `/api/screenshot`,
   `/api/screenshot/release` and `/api/memoir/check`;
-- `audio/*` (or `video/*`) on `/api/transcribe/stream`;
-- `multipart/form-data` on `/api/transcribe-verbatim`.
+- `audio/*` (or `video/*`) on `/api/transcribe/stream`.
 
 A web page can send a cross-site POST without a CORS preflight only as
 `text/plain` or a form type, and a sandboxed iframe (`Origin: null`) passes the
@@ -550,9 +530,6 @@ Request limits:
   `Invalid JSON.`), plus the character caps in the route table.
 - `/api/transcribe/stream`: 25 MiB streamed audio (413 `recording too long`).
   A 60 s MediaRecorder clip is well under 1 MiB; a two-minute clip is roughly 2 MiB.
-- `/api/transcribe-verbatim`: 25 MiB audio (413 `audio too long`). This is
-  OpenRouter's cap for the Azure-backed MAI-Transcribe-2 endpoint; base64 adds
-  about a third on the wire.
 
 **Still not protected:**
 
@@ -579,7 +556,6 @@ Request limits:
 | `/api/memoir/check` | OpenRouter, if `MEMOIR_OPENROUTER_API_KEY` is set | `openai/gpt-6.1-terra` (OpenAI flex tier, standard tier as fallback) | effort `low` |
 | `/api/transcribe/stream` | AssemblyAI, if `ASSEMBLYAI_API_KEY` is set | `universal-3-6-pro` (`/v1/transcribe/live`; WebM decoded to PCM by `ffmpeg`) | — |
 | `/api/transcribe/stream` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (`wss://api.deepgram.com/v1/listen`; monolingual `language=en`) | — |
-| `/api/transcribe-verbatim` | OpenRouter (`OPENROUTER_TRANSCRIBE_API_KEY`) | `microsoft/mai-transcribe-2` (verbatim, word timestamps) | — |
 
 Each explain key adds one choice, so the explain tray section appears when
 both `CLAUDE_API_KEY` and `OPENROUTER_API_KEY` are set. GPT-6.2 Sol keeps the

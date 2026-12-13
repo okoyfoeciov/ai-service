@@ -2,8 +2,8 @@
 # install.sh — build ai-service and keep it running on this machine.
 #
 # ai-service is the localhost LLM backend (127.0.0.1:8770) for comart (its
-# Chrome extension and its desktop app), Cairn's Memoir tab and
-# daily-dictation. Nothing fronts the server, so loopback is the trust boundary.
+# Chrome extension and its desktop app) and Cairn's Memoir tab. Nothing fronts
+# the server, so loopback is the trust boundary.
 #
 # Supported hosts, and the service each one gets:
 #   macOS  launchd LaunchAgent  ~/Library/LaunchAgents/com.ai-service.backend.plist
@@ -259,9 +259,8 @@ ask_key() {
   echo "saved $key"
 }
 
-# /api/transcribe/stream runs on ASSEMBLYAI_API_KEY and/or DEEPGRAM_API_KEY;
-# /api/transcribe-verbatim uses OPENROUTER_TRANSCRIBE_API_KEY. /api/explain
-# takes OPENROUTER_API_KEY and/or CLAUDE_API_KEY; /api/ask takes
+# /api/transcribe/stream runs on ASSEMBLYAI_API_KEY and/or DEEPGRAM_API_KEY.
+# /api/explain takes OPENROUTER_API_KEY and/or CLAUDE_API_KEY; /api/ask takes
 # ASK_CLAUDE_API_KEY and/or ASK_OPENROUTER_API_KEY, plus the optional
 # BRAVE_SEARCH_API_KEY for image tools; Memoir takes MEMOIR_OPENROUTER_API_KEY
 # and/or MEMOIR_CLAUDE_API_KEY.
@@ -289,14 +288,13 @@ else
     die "ai-service.env still sets GROQ_API_KEY or GROQ_MODEL. Groq was removed: /api/transcribe/stream now runs on AssemblyAI or Deepgram, and the service would refuse to start. Delete the retired lines (or comment them out), then re-run."
   fi
   if env_set MAI_TRANSCRIBE_API_KEY; then
-    die "ai-service.env still sets MAI_TRANSCRIBE_API_KEY, which was replaced by OPENROUTER_TRANSCRIBE_API_KEY: MAI-Transcribe-2 now runs through OpenRouter, and the old Azure key makes the service refuse to start. Rename it (or comment it out), then re-run."
+    die "ai-service.env still sets MAI_TRANSCRIBE_API_KEY, which is no longer used (MAI-Transcribe-2 and /api/transcribe-verbatim were removed) and makes the service refuse to start. Delete the line (or comment it out), then re-run."
   fi
   if env_set AZURE_SPEECH_KEY || env_set AZURE_SPEECH_ENDPOINT; then
-    die "ai-service.env still sets AZURE_SPEECH_KEY or AZURE_SPEECH_ENDPOINT. The direct Azure Speech path was removed; /api/transcribe-verbatim now uses OPENROUTER_TRANSCRIBE_API_KEY. Delete the retired lines (or comment them out), then re-run."
+    die "ai-service.env still sets AZURE_SPEECH_KEY or AZURE_SPEECH_ENDPOINT. The direct Azure Speech path was removed. Delete the retired lines (or comment them out), then re-run."
   fi
-  # /api/transcribe/stream needs at least one of AssemblyAI or Deepgram;
-  # /api/transcribe-verbatim uses OpenRouter's MAI-Transcribe-2. Ask for the
-  # required first provider, then offer the other and the optional verbatim key.
+  # /api/transcribe/stream needs at least one of AssemblyAI or Deepgram. Ask
+  # for the required first provider, then offer the other.
   if ! env_set ASSEMBLYAI_API_KEY && ! env_set DEEPGRAM_API_KEY; then
     ask_key ASSEMBLYAI_API_KEY "microphone transcription via AssemblyAI Universal-3.6 Pro. Leave it empty to use Deepgram instead" 1 ||
       ask_key DEEPGRAM_API_KEY "microphone transcription via Deepgram Nova-3"
@@ -309,10 +307,6 @@ else
     ask_key ASSEMBLYAI_API_KEY "microphone transcription via AssemblyAI Universal-3.6 Pro. Leave it empty to skip" 1 ||
       say "[d] ai-service.env: ASSEMBLYAI_API_KEY left empty — /api/transcribe/stream stays on Deepgram"
   fi
-  if ! env_set OPENROUTER_TRANSCRIBE_API_KEY; then
-    ask_key OPENROUTER_TRANSCRIBE_API_KEY "verbatim transcription via OpenRouter MAI-Transcribe-2. Leave it empty to skip" 1 ||
-      say "[d] ai-service.env: OPENROUTER_TRANSCRIBE_API_KEY left empty — /api/transcribe-verbatim stays unconfigured"
-  fi
   # Both live providers decode MediaRecorder WebM/MP4 to PCM with ffmpeg.
   if ! command -v ffmpeg >/dev/null 2>&1; then
     die "ffmpeg is required to decode comart's WebM/MP4 recordings for the AssemblyAI and Deepgram live APIs, but it is not on PATH. Install it (Debian/Ubuntu: sudo apt install ffmpeg; macOS: brew install ffmpeg), then re-run."
@@ -324,9 +318,6 @@ else
     say "[d] ai-service.env: ASSEMBLYAI_API_KEY is set — /api/transcribe/stream runs on AssemblyAI Universal-3.6 Pro"
   else
     say "[d] ai-service.env: DEEPGRAM_API_KEY is set — /api/transcribe/stream runs on Deepgram Nova-3"
-  fi
-  if env_set OPENROUTER_TRANSCRIBE_API_KEY; then
-    say "[d] ai-service.env: OPENROUTER_TRANSCRIBE_API_KEY is set — /api/transcribe-verbatim runs on OpenRouter MAI-Transcribe-2"
   fi
   # Each explain key adds one choice (OPENROUTER_API_KEY is GPT-6.2 Sol). The
   # start order matches resolveExplain: Claude, then OpenRouter's GPT-6.2 Sol.
@@ -484,7 +475,7 @@ write_unit() {
 # Written by $HERE/install.sh — edit that script, not this file; re-running it
 # overwrites this unit. Remove with $HERE/uninstall.sh.
 [Unit]
-Description=ai-service — localhost LLM backend for comart, Cairn's Memoir tab and daily-dictation
+Description=ai-service — localhost LLM backend for comart and Cairn's Memoir tab
 Documentation=file://$HERE/README.md
 # No After=network-online.target: that is a system target, which a user unit
 # cannot order against. The server binds loopback, which needs no network.

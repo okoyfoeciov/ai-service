@@ -1,19 +1,17 @@
 # ai-service — project notes
 
-One Go binary on `127.0.0.1:8770` (JSON and SSE). It serves four clients: the
+One Go binary on `127.0.0.1:8770` (JSON and SSE). It serves three clients: the
 comart Chrome extension (`~/comart/chrome`: explanations and
 pronunciations), comart's desktop app (`~/comart`: transcription through
-`POST /api/transcribe/stream`, the writing check, Ask and screenshots), Cairn's
-Memoir tab (`~/cairn`) and daily-dictation (`~/daily-dictation`:
-`/api/transcribe-verbatim`, `/api/explain`, `/api/pron`, `/api/credits`).
+`POST /api/transcribe/stream`, the writing check, Ask and screenshots) and
+Cairn's Memoir tab (`~/cairn`).
 `README.md` is the full guide: install, service
 management, configuration, security model and models.
 
 In short, `/api/transcribe/stream` runs on AssemblyAI Universal-3.6 Pro or
 Deepgram Nova-3 (both live APIs); at least one of `ASSEMBLYAI_API_KEY` and
 `DEEPGRAM_API_KEY` is required, and the service refuses to start with neither.
-`/api/transcribe-verbatim` still uses OpenRouter's MAI-Transcribe-2, with
-`verbose_json`, word timestamps and Azure's verbatim style. `/api/explain` may
+`/api/explain` may
 use Claude Platform or OpenRouter (GPT-6.2 Sol on OpenAI's fast tier; Kimi
 K3.1 Pro was removed on 2026-11-18 after an accuracy benchmark), and
 `/api/ask` may use Claude Platform or
@@ -42,9 +40,8 @@ are `/api/explain`'s); the ask
 keys are `ASK_CLAUDE_API_KEY` and `ASK_OPENROUTER_API_KEY`;
 `BRAVE_SEARCH_API_KEY` is optional and adds the Ask image tools; the
 transcription
-keys are `ASSEMBLYAI_API_KEY`, `DEEPGRAM_API_KEY` and
-`OPENROUTER_TRANSCRIBE_API_KEY` (verbatim; plain `OPENROUTER_API_KEY` is
-`/api/explain`'s). Both streaming providers need `ffmpeg` on `PATH`:
+keys are `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY` (plain
+`OPENROUTER_API_KEY` is `/api/explain`'s). Both streaming providers need `ffmpeg` on `PATH`:
 `/api/transcribe/stream` decodes MediaRecorder WebM/Opus to 16 kHz PCM, then
 sends it to AssemblyAI's `/v1/transcribe/live` (asking for word timestamps and
 returning `first_word_ms` / `last_word_ms`, which comart trims the microphone
@@ -88,9 +85,9 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   where a button sits or what a panel says belongs to a client: the comart
   Chrome extension (read `~/comart/chrome/CLAUDE.md` and
   `~/comart/chrome/NOTES.md` first), comart's desktop app (`~/comart`;
-  its card's code is in `app/comart/`, its notes in `app/comart/NOTES.md`), Cairn's
-  Memoir tab (`~/cairn`, client code in `src/memoir.ts`) or daily-dictation
-  (`~/daily-dictation`). The one native UI is the provider pickers, kept for
+  its card's code is in `app/comart/`, its notes in `app/comart/NOTES.md`) or
+  Cairn's Memoir tab (`~/cairn`, client code in `src/memoir.ts`). The one native
+  UI is the provider pickers, kept for
   future transcribe, explain and ask providers and shown only when a route has
   more than one configured (`internal/tray`).
 - **`GET /` is one line of `text/plain`**, on purpose. `install.sh`'s health
@@ -130,8 +127,7 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   the client's camera cap; images are scaled to a 1200px long edge. The systemd
   unit must keep the Screenshots directory in `ReadWritePaths=` or the PNG is
   left on disk. Memoir's
-  `/api/memoir/check`, daily-dictation's
-  `/api/transcribe-verbatim` and comart's streaming transcription route
+  `/api/memoir/check` and comart's streaming transcription route
   (`POST /api/transcribe/stream`; AssemblyAI live, buffered for others) are
   the deliberate additions. Change a route only together with the client that
   calls it.

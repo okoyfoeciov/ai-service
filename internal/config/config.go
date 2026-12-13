@@ -38,11 +38,6 @@ type Config struct {
 	// provider.
 	AssemblyAIKey  string
 	DeepgramAPIKey string
-	// OpenRouterTranscribeAPIKey is OpenRouter's key for MAI-Transcribe-2,
-	// which serves /api/transcribe-verbatim (daily-dictation). It is
-	// deliberately not OPENROUTER_API_KEY: that one belongs to /api/explain,
-	// and the two routes may use different keys.
-	OpenRouterTranscribeAPIKey string
 	// TranscribeProviders lists every configured provider in a fixed order. It
 	// has at least one entry after Load succeeds; the tray picker appears when
 	// there is more than one.
@@ -180,10 +175,9 @@ const (
 // with a model id that is not Claude's. The caller exits on it.
 func Load() (Config, []string, error) {
 	c := Config{
-		ListenAddr:                 env("LISTEN_ADDR", "127.0.0.1:8770"),
-		AssemblyAIKey:              os.Getenv("ASSEMBLYAI_API_KEY"),
-		DeepgramAPIKey:             os.Getenv("DEEPGRAM_API_KEY"),
-		OpenRouterTranscribeAPIKey: os.Getenv("OPENROUTER_TRANSCRIBE_API_KEY"),
+		ListenAddr:     env("LISTEN_ADDR", "127.0.0.1:8770"),
+		AssemblyAIKey:  os.Getenv("ASSEMBLYAI_API_KEY"),
+		DeepgramAPIKey: os.Getenv("DEEPGRAM_API_KEY"),
 
 		OpenRouterAPIKey: os.Getenv("OPENROUTER_API_KEY"),
 		ClaudeAPIKey:     os.Getenv("CLAUDE_API_KEY"),
@@ -221,9 +215,10 @@ func Load() (Config, []string, error) {
 			"AssemblyAI or Deepgram. Delete the retired line(s) from ai-service.env",
 			strings.Join(retiredGroq, ", "), verb)
 	}
-	// The Azure Speech path was replaced by OpenRouter. The old variables must
-	// not stay behind doing nothing: verbatim transcription now uses the
-	// OpenRouter key.
+	// The Azure Speech path, and later MAI-Transcribe-2 on OpenRouter, were
+	// removed. These old variables must not stay behind doing nothing;
+	// OPENROUTER_TRANSCRIBE_API_KEY, MAI-Transcribe-2's last key, is not
+	// refused, only ignored.
 	var retired []string
 	for _, k := range []string{"MAI_TRANSCRIBE_API_KEY", "AZURE_SPEECH_KEY", "AZURE_SPEECH_ENDPOINT"} {
 		if os.Getenv(k) != "" {
@@ -235,8 +230,8 @@ func Load() (Config, []string, error) {
 		if len(retired) > 1 {
 			verb = "are"
 		}
-		return c, nil, fmt.Errorf("%s %s no longer used: MAI-Transcribe-2 now runs through "+
-			"OpenRouter, and /api/transcribe-verbatim reads OPENROUTER_TRANSCRIBE_API_KEY. "+
+		return c, nil, fmt.Errorf("%s %s no longer used: MAI-Transcribe-2 and "+
+			"/api/transcribe-verbatim were removed. "+
 			"Delete the retired line(s) from ai-service.env",
 			strings.Join(retired, ", "), verb)
 	}
@@ -258,7 +253,6 @@ func Load() (Config, []string, error) {
 		{"OPENROUTER_API_KEY or CLAUDE_API_KEY", c.ExplainProvider},
 		{"ASK_CLAUDE_API_KEY or ASK_OPENROUTER_API_KEY", c.AskProvider},
 		{"MEMOIR_CLAUDE_API_KEY or MEMOIR_OPENROUTER_API_KEY", c.MemoirProvider},
-		{"OPENROUTER_TRANSCRIBE_API_KEY", c.OpenRouterTranscribeAPIKey},
 	} {
 		if k.val == "" {
 			missing = append(missing, k.name)

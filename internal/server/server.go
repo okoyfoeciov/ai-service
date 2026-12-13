@@ -1,7 +1,7 @@
 // Package server is the HTTP layer: stdlib net/http routing and handlers.
 // It serves no UI, only JSON and SSE. The clients live in ~/comart (the
-// desktop app, and the Chrome extension in chrome/), ~/cairn and
-// ~/daily-dictation; README.md has the routes and the security model.
+// desktop app, and the Chrome extension in chrome/) and ~/cairn; README.md
+// has the routes and the security model.
 package server
 
 import (
@@ -51,8 +51,7 @@ type Server struct {
 	// unset; /api/ask then offers no image tools and behaves as before.
 	images *brave.Client
 
-	httpShort      *http.Client // streaming transcription (10 min backstop)
-	httpOpenRouter *http.Client // OpenRouter MAI verbatim (10 min backstop)
+	httpShort *http.Client // streaming transcription (10 min backstop)
 
 	// transcribeProviders is every provider config.Load found, and
 	// transcribeProvider is the one /api/transcribe/stream uses now. The tray
@@ -111,7 +110,6 @@ func New(cfg config.Config, st *store.Store) *Server {
 		// finish line. The handlers' own contexts are the real deadline; this is
 		// only a hung-connection backstop.
 		httpShort:           &http.Client{Timeout: 10 * time.Minute},
-		httpOpenRouter:      &http.Client{Timeout: 10 * time.Minute},
 		transcribeProviders: append([]string(nil), cfg.TranscribeProviders...),
 		explainProviders:    append([]string(nil), cfg.ExplainProviders...),
 		explainLLMs:         newExplainLLMs(cfg, hc),
@@ -297,8 +295,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && p == "/api/transcribe/stream":
 		s.handleTranscribeStream(w, r)
-	case r.Method == http.MethodPost && p == "/api/transcribe-verbatim":
-		s.handleTranscribeVerbatim(w, r)
 	case p == "/api/explain" && r.Method == http.MethodPost:
 		s.handleExplain(w, r)
 	case p == "/api/ask" && r.Method == http.MethodPost:
@@ -356,8 +352,8 @@ func loopbackOnly(r *http.Request) bool {
 // passes ok. A browser can send a cross-site POST without a preflight only as
 // text/plain, form-urlencoded or multipart, and a sandboxed iframe's "null"
 // Origin gets past loopbackOnly, so demanding the clients' real types closes
-// blind POSTs to the billed routes: JSON from comart and Cairn, audio/* (or
-// video/*) from comart's recorder, and multipart from daily-dictation.
+// blind POSTs to the billed routes: JSON from comart and Cairn, and audio/*
+// (or video/*) from comart's recorder.
 func requireType(w http.ResponseWriter, r *http.Request, want string, ok func(mediaType string) bool) bool {
 	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if ok(mt) {
@@ -388,7 +384,7 @@ func writeRoot(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	_, _ = w.Write([]byte("ai-service. No UI here — clients are comart's Chrome " +
-		"extension and desktop app, Cairn's Memoir tab and daily-dictation. See /api/* and the README.\n"))
+		"extension and desktop app and Cairn's Memoir tab. See /api/* and the README.\n"))
 }
 
 // maxJSONBody caps the JSON request bodies of /api/explain, /api/ask,

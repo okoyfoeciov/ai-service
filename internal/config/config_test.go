@@ -14,7 +14,7 @@ import (
 func clearTranscribeEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"GROQ_API_KEY", "GROQ_MODEL", "OPENROUTER_TRANSCRIBE_API_KEY",
+		"GROQ_API_KEY", "GROQ_MODEL",
 		"ASSEMBLYAI_API_KEY", "DEEPGRAM_API_KEY",
 		"PARAKEET_URL", "MAI_TRANSCRIBE_API_KEY", "AZURE_SPEECH_KEY", "AZURE_SPEECH_ENDPOINT",
 	} {
@@ -440,25 +440,6 @@ func TestMemoirRouteNamesTheProviderAndModel(t *testing.T) {
 	}
 }
 
-func TestLoadKeepsVerbatimKeyAlongsideAssemblyAI(t *testing.T) {
-	clearTranscribeEnv(t)
-	clearExplainEnv(t)
-	clearMemoirEnv(t)
-	clearAskEnv(t)
-	t.Setenv("ASSEMBLYAI_API_KEY", "aai")
-	t.Setenv("OPENROUTER_TRANSCRIBE_API_KEY", "or")
-	c, _, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.AssemblyAIKey != "aai" || c.OpenRouterTranscribeAPIKey != "or" {
-		t.Errorf("transcription keys were not kept: assemblyai %q, verbatim %q", c.AssemblyAIKey, c.OpenRouterTranscribeAPIKey)
-	}
-	if len(c.TranscribeProviders) != 1 || c.TranscribeProviders[0] != ProviderAssemblyAI || c.TranscribeProvider != ProviderAssemblyAI {
-		t.Errorf("providers %v, starting %q; want only %q", c.TranscribeProviders, c.TranscribeProvider, ProviderAssemblyAI)
-	}
-}
-
 func TestLoadRequiresTranscribeProvider(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -467,11 +448,9 @@ func TestLoadRequiresTranscribeProvider(t *testing.T) {
 		wantOK        bool
 	}{
 		{"none set", map[string]string{"ASSEMBLYAI_API_KEY": ""}, nil, false},
-		{"only the verbatim key", map[string]string{"ASSEMBLYAI_API_KEY": "", "OPENROUTER_TRANSCRIBE_API_KEY": "or"}, nil, false},
 		{"assemblyai", map[string]string{"ASSEMBLYAI_API_KEY": "aai"}, []string{ProviderAssemblyAI}, true},
 		{"deepgram", map[string]string{"ASSEMBLYAI_API_KEY": "", "DEEPGRAM_API_KEY": "dg"}, []string{ProviderDeepgram}, true},
 		{"both", map[string]string{"ASSEMBLYAI_API_KEY": "aai", "DEEPGRAM_API_KEY": "dg"}, []string{ProviderAssemblyAI, ProviderDeepgram}, true},
-		{"assemblyai and verbatim", map[string]string{"ASSEMBLYAI_API_KEY": "aai", "OPENROUTER_TRANSCRIBE_API_KEY": "or"}, []string{ProviderAssemblyAI}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -549,28 +528,6 @@ func TestLoadRefusesRetiredAzureVariables(t *testing.T) {
 				t.Fatalf("err %v, want one naming retired %s", err, key)
 			}
 		})
-	}
-}
-
-// OPENROUTER_API_KEY belongs to /api/explain; /api/transcribe-verbatim uses the
-// separate OPENROUTER_TRANSCRIBE_API_KEY. One must not select the other.
-func TestOpenRouterKeysAreIndependent(t *testing.T) {
-	clearTranscribeEnv(t)
-	clearExplainEnv(t)
-	clearMemoirEnv(t)
-	clearAskEnv(t)
-	t.Setenv("OPENROUTER_API_KEY", "explain-key")
-	c, _, err := Load()
-	if err != nil || c.AssemblyAIKey != "test-assemblyai" || c.OpenRouterTranscribeAPIKey != "" {
-		t.Fatalf("assemblyai %q verbatim %q err %v", c.AssemblyAIKey, c.OpenRouterTranscribeAPIKey, err)
-	}
-	if c.ExplainProvider != ProviderOpenRouter {
-		t.Errorf("explain provider %q, want %q", c.ExplainProvider, ProviderOpenRouter)
-	}
-	t.Setenv("OPENROUTER_TRANSCRIBE_API_KEY", "stt-key")
-	c, _, err = Load()
-	if err != nil || c.OpenRouterTranscribeAPIKey != "stt-key" || c.ExplainProvider != ProviderOpenRouter {
-		t.Fatalf("verbatim %q explain %q err %v", c.OpenRouterTranscribeAPIKey, c.ExplainProvider, err)
 	}
 }
 

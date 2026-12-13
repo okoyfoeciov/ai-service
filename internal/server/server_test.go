@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -94,7 +93,7 @@ func TestLoopbackGuard(t *testing.T) {
 // handler that would spend an account.
 func TestLoopbackGuardCoversPosts(t *testing.T) {
 	s := &Server{}
-	for _, path := range []string{"/api/transcribe/stream", "/api/transcribe-verbatim", "/api/explain", "/api/ask", "/api/screenshot", "/api/screenshot/release", "/api/memoir/check"} {
+	for _, path := range []string{"/api/transcribe/stream", "/api/explain", "/api/ask", "/api/screenshot", "/api/screenshot/release", "/api/memoir/check"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
 		req.Host = "127.0.0.1:8770"
 		req.Header.Set("Origin", "https://evil.example")
@@ -755,8 +754,6 @@ func TestBilledRoutesDemandTheClientsContentType(t *testing.T) {
 		{"/api/memoir/check", "application/x-www-form-urlencoded"},
 		{"/api/transcribe/stream", "text/plain"},
 		{"/api/transcribe/stream", ""},
-		{"/api/transcribe-verbatim", "application/json"},
-		{"/api/transcribe-verbatim", ""},
 	} {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{}`))
 		req.Host = "127.0.0.1:8770"
@@ -1027,44 +1024,6 @@ func TestMemoirCheckUsesTheSelectedProvider(t *testing.T) {
 	}
 }
 
-// openRouterTestRequest is the subset of the OpenRouter STT body the tests
-// inspect. []byte unmarshals from base64, exactly as the real request encodes it.
-type openRouterTestRequest struct {
-	Model      string `json:"model"`
-	InputAudio struct {
-		Data   []byte `json:"data"`
-		Format string `json:"format"`
-	} `json:"input_audio"`
-	ResponseFormat         string   `json:"response_format"`
-	TimestampGranularities []string `json:"timestamp_granularities"`
-	Provider               struct {
-		Options struct {
-			Azure struct {
-				EnhancedMode struct {
-					ModelOptions struct {
-						TranscribeStyle string `json:"transcribeStyle"`
-					} `json:"modelOptions"`
-				} `json:"enhancedMode"`
-			} `json:"azure"`
-		} `json:"options"`
-	} `json:"provider"`
-}
-
-func readOpenRouterRequest(t *testing.T, r *http.Request) openRouterTestRequest {
-	t.Helper()
-	var req openRouterTestRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		t.Errorf("decode OpenRouter body: %v", err)
-	}
-	if got := r.Header.Get("Authorization"); got != "Bearer or-key" {
-		t.Errorf("authorization %q, want Bearer or-key", got)
-	}
-	if r.Header.Get("Content-Type") != "application/json" {
-		t.Errorf("content-type %q, want application/json", r.Header.Get("Content-Type"))
-	}
-	return req
-}
-
 func TestTranscribeProviderSelection(t *testing.T) {
 	s := New(config.Config{
 		TranscribeProviders: []string{config.ProviderAssemblyAI},
@@ -1131,6 +1090,20 @@ func TestTranscribeWSRouteIsGone(t *testing.T) {
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Version", "13")
 	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", rec.Code)
+	}
+}
+
+// POST /api/transcribe-verbatim (MAI-Transcribe-2 on OpenRouter) was removed
+// on 2026-12-13 together with its only client.
+func TestTranscribeVerbatimRouteIsGone(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodPost, "/api/transcribe-verbatim", strings.NewReader("--x--\r\n"))
+	req.Host = "127.0.0.1:8770"
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -1347,113 +1320,6 @@ func TestTranscribeStreamDemandsAudioType(t *testing.T) {
 	s.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status %d, want 415", rec.Code)
-	}
-}
-
-func TestTranscribeVerbatimProvider(t *testing.T) {
-	oldURL := openRouterSTTURL
-	defer func() { openRouterSTTURL = oldURL }()
-
-	var got openRouterTestRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = readOpenRouterRequest(t, r)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"text":"Hello world.","duration":1.0,` +
-			`"segments":[{"id":0,"start":0.8,"end":1.0,"text":"world."},{"id":1,"start":0.1,"end":0.4,"text":"Hello"}],` +
-			`"words":[{"word":"world.","start":0.8,"end":1.0},{"word":"Hello","start":0.1,"end":0.4}]}`))
-	}))
-	defer srv.Close()
-	openRouterSTTURL = srv.URL
-
-	s := &Server{
-		cfg: config.Config{
-			OpenRouterTranscribeAPIKey: "or-key",
-		},
-		httpOpenRouter: srv.Client(),
-	}
-
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	part, err := form.CreateFormFile("audio", "clip.mp3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = part.Write([]byte("audio-bytes"))
-	_ = form.Close()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/transcribe-verbatim", &body)
-	req.Host = "127.0.0.1:8770"
-	req.Header.Set("Content-Type", form.FormDataContentType())
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-	}
-	if got.Model != openRouterMAIModel || got.InputAudio.Format != "mp3" || string(got.InputAudio.Data) != "audio-bytes" {
-		t.Errorf("got model=%q format=%q audio=%q", got.Model, got.InputAudio.Format, got.InputAudio.Data)
-	}
-	if got.ResponseFormat != "verbose_json" || len(got.TimestampGranularities) != 2 {
-		t.Errorf("got response_format=%q granularities=%v", got.ResponseFormat, got.TimestampGranularities)
-	}
-	if got.Provider.Options.Azure.EnhancedMode.ModelOptions.TranscribeStyle != "verbatim" {
-		t.Errorf("verbatim style missing from provider options: %+v", got.Provider)
-	}
-
-	var out struct {
-		Lines []transcriptLine `json:"lines"`
-		Words []transcriptWord `json:"words"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Lines) != 2 || out.Lines[0].Text != "Hello" || out.Lines[0].Start != 0.1 || out.Lines[1].Text != "world." {
-		t.Errorf("lines %+v", out.Lines)
-	}
-	if len(out.Words) != 2 || out.Words[0].Text != "Hello" || out.Words[0].End != 0.4 {
-		t.Errorf("words %+v", out.Words)
-	}
-}
-
-func TestTranscribeVerbatimErrorKeepsClientCompatibility(t *testing.T) {
-	oldURL := openRouterSTTURL
-	defer func() { openRouterSTTURL = oldURL }()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"error":{"code":400,"message":"bad audio"}}`, http.StatusBadRequest)
-	}))
-	defer srv.Close()
-	openRouterSTTURL = srv.URL
-
-	s := &Server{
-		cfg:            config.Config{OpenRouterTranscribeAPIKey: "or-key"},
-		httpOpenRouter: srv.Client(),
-	}
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	part, err := form.CreateFormFile("audio", "clip.mp3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = part.Write([]byte("audio-bytes"))
-	_ = form.Close()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/transcribe-verbatim", &body)
-	req.Host = "127.0.0.1:8770"
-	req.Header.Set("Content-Type", form.FormDataContentType())
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status %d, want 502", rec.Code)
-	}
-	var out struct {
-		OpenRouterStatus int `json:"openRouterStatus"`
-		AzureStatus      int `json:"azureStatus"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if out.OpenRouterStatus != 400 || out.AzureStatus != 400 {
-		t.Errorf("got %+v, want both status fields 400", out)
 	}
 }
 

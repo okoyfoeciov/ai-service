@@ -66,7 +66,7 @@ type streamWord struct {
 
 // wordTimings is the words AssemblyAI returned, in its order, at most limit of
 // them, as the client-facing streamWord list. The order is the transcript's and
-// is never re-sorted by time (unlike the verbatim route's wordList): an
+// is never re-sorted by time: an
 // unaligned word has no time to sort by, and the client's alignment walks both
 // lists front to back. A word with no text after trimming says nothing and is
 // left out. A word keeps its timing only when both ends are there, the start is
