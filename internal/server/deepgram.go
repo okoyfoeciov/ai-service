@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -20,7 +21,8 @@ import (
 // highest-performing general-purpose model and supports the same one-recording,
 // one-final-text flow as our AssemblyAI path. Unlike AssemblyAI's single
 // response, Deepgram sends Results messages at speech boundaries; this handler
-// joins the final ones.
+// joins the final ones. Each of them also times its words, whatever the query
+// asks (appendDeepgramWords); the answer carries them only for ?words=1.
 var deepgramLiveURL = "wss://api.deepgram.com/v1/listen"
 
 const (
@@ -40,12 +42,99 @@ type deepgramMessage struct {
 	} `json:"channel"`
 }
 
+// deepgramWordsMessage is the words of a Results message, read only for a
+// ?words=1 request and only from a message deepgramMessage already took text
+// from, so a word Deepgram sends malformed can never cost the transcript.
+// Deepgram documents words as always there beside the transcript
+// (developers.deepgram.com/reference/speech-to-text/listen-streaming): no
+// query parameter turns them on, so the Deepgram request is the same with or
+// without ?words=1 and costs nothing more.
+type deepgramWordsMessage struct {
+	Channel struct {
+		Alternatives []struct {
+			Words []json.RawMessage `json:"words"`
+		} `json:"alternatives"`
+	} `json:"channel"`
+}
+
+// deepgramWord is one of those words. start and end are seconds from the
+// start of the audio stream, not of the message ("start time and end time (in
+// seconds) from the beginning of the audio stream", docs/live-streaming-audio),
+// and this handler sends ffmpeg's PCM from its first sample with nothing
+// before it, so they are in the time base AssemblyAI's milliseconds have.
+// punctuated_word is the word as the transcript writes it (smart_format and
+// punctuate are on); it is optional, so word stands in when it is empty.
+type deepgramWord struct {
+	Word           string          `json:"word"`
+	PunctuatedWord string          `json:"punctuated_word"`
+	Start          json.RawMessage `json:"start"`
+	End            json.RawMessage `json:"end"`
+}
+
+// deepgramSeconds is a word's start or end, and whether it is a number at all
+// (not missing, null or a string).
+func deepgramSeconds(raw json.RawMessage) (float64, bool) {
+	var f *float64
+	if json.Unmarshal(raw, &f) != nil || f == nil {
+		return 0, false
+	}
+	return *f, true
+}
+
+// appendDeepgramWords adds the words of one final Results message (data, the
+// message as Deepgram sent it) to words, in Deepgram's order, until words
+// holds limit of them, as the client-facing streamWord list AssemblyAI's
+// wordTimings makes. The text is punctuated_word trimmed, or word trimmed when
+// that is empty, kept whole even with a space in it (smart_format may make one
+// word of a spoken time, "8:37 PM,": Deepgram's docs suggest it but show no
+// such word, so it is assumed, not confirmed); a word with neither is left
+// out, as is an entry that is not a word object. A word keeps its timing only when both ends are numbers,
+// the start is not negative, the end is not before the start and fits an
+// int32 of milliseconds; anything else is text only, not a guess. Seconds
+// become milliseconds rounded, not cut: Deepgram's 6.0699997 is 6070. Only
+// alternatives[0] is read, as for the text. Never logged.
+func appendDeepgramWords(words []streamWord, data []byte, limit int) []streamWord {
+	if len(words) >= limit {
+		return words
+	}
+	var msg deepgramWordsMessage
+	if json.Unmarshal(data, &msg) != nil || len(msg.Channel.Alternatives) == 0 {
+		return words
+	}
+	for _, raw := range msg.Channel.Alternatives[0].Words {
+		if len(words) >= limit {
+			break
+		}
+		var w deepgramWord
+		if json.Unmarshal(raw, &w) != nil {
+			continue
+		}
+		text := strings.TrimSpace(w.PunctuatedWord)
+		if text == "" {
+			text = strings.TrimSpace(w.Word)
+		}
+		if text == "" {
+			continue
+		}
+		word := streamWord{Text: text}
+		start, okStart := deepgramSeconds(w.Start)
+		end, okEnd := deepgramSeconds(w.End)
+		if okStart && okEnd && start >= 0 && end >= start && end*1000 <= math.MaxInt32 {
+			startMS, endMS := int(math.Round(start*1000)), int(math.Round(end*1000))
+			word.StartMS, word.EndMS = &startMS, &endMS
+		}
+		words = append(words, word)
+	}
+	return words
+}
+
 // streamDeepgram pipes the incoming recording through ffmpeg into one Deepgram
 // live WebSocket. Raw 16 kHz mono PCM is sent as binary frames; after the last
 // frame, CloseStream asks Deepgram to flush and close.
 func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *cappedReader, metrics *streamMetrics) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
+	words := wantWords(r)
 
 	q := url.Values{}
 	q.Set("model", deepgramModel)
@@ -125,6 +214,13 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 	}()
 
 	var parts []string
+	// The words of the same final segments as parts, in arrival order: Deepgram
+	// never sends a span again once it is final, so they are in time order and
+	// none twice. Never nil, so an answer with none says "words":[].
+	var timings []streamWord
+	if words {
+		timings = make([]streamWord, 0)
+	}
 	var readErr error
 	for {
 		typ, data, err := conn.Read(ctx)
@@ -144,6 +240,9 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 		}
 		if t := strings.TrimSpace(msg.Channel.Alternatives[0].Transcript); t != "" {
 			parts = append(parts, t)
+			if words {
+				timings = appendDeepgramWords(timings, data, maxStreamWords)
+			}
 		}
 	}
 
@@ -176,5 +275,12 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 		jsonErrorDetail(w, "deepgram returned no transcript", http.StatusBadGateway, detail)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"text": text})
+	answer := map[string]any{"text": text}
+	// As on AssemblyAI, the words go only into the answer, never the request
+	// log line. No first_word_ms or last_word_ms: comart's microphone trim on
+	// Deepgram is what it was.
+	if words {
+		answer["words"] = timings
+	}
+	writeJSON(w, http.StatusOK, answer)
 }

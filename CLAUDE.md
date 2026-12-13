@@ -51,7 +51,9 @@ returning `first_word_ms` / `last_word_ms`, which comart trims the microphone
 clip's lead-in and lead-out to)
 or Deepgram's
 `wss://api.deepgram.com/v1/listen` (`model=nova-3`, `language=en`, which is
-Deepgram's cheaper Nova-3 Monolingual tier). comart's desktop app streams
+Deepgram's cheaper Nova-3 Monolingual tier). With `?words=1` (comart's
+listening card), either provider also returns every word as
+`{text, start_ms, end_ms}`. comart's desktop app streams
 straight to that route as one chunked HTTP/1.1 `POST` per take; its recorder
 window hands its MediaRecorder chunks to its Electron main process over IPC,
 because Chromium refuses a streaming `fetch` upload over HTTP/1.1 from a page.

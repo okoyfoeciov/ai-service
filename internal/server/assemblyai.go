@@ -1,5 +1,7 @@
 package server
 
+import "strings"
+
 // AssemblyAI's live API: one persistent request while the recording is made.
 // The model is Universal-3.6 Pro; the X-AAI-Model header selects it. The Sync
 // API has no server-side default. AssemblyAI retired universal-3-5-pro on Sync
@@ -44,4 +46,49 @@ func (r assemblyAIResponse) lastWordMS() (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// streamWord is one entry of /api/transcribe/stream's "words" list, which a
+// caller gets only by asking with exactly ?words=1 (added 2026-12-13 for
+// comart's listening card, which loops one word or a phrase of the clip it
+// plays and needs to know where each word sits). start_ms and end_ms are in
+// first_word_ms's time base: milliseconds from the first sample of the
+// recording as ffmpeg decoded it. Both providers fill it the same way
+// (Deepgram's words: appendDeepgramWords). A word the provider could not align
+// keeps its text and carries neither field, so the client can still line this
+// list up with the words it shows by their text, and that word simply has no
+// timing. A word never carries one of the two without the other.
+type streamWord struct {
+	Text    string `json:"text"`
+	StartMS *int   `json:"start_ms,omitempty"`
+	EndMS   *int   `json:"end_ms,omitempty"`
+}
+
+// wordTimings is the words AssemblyAI returned, in its order, at most limit of
+// them, as the client-facing streamWord list. The order is the transcript's and
+// is never re-sorted by time (unlike the verbatim route's wordList): an
+// unaligned word has no time to sort by, and the client's alignment walks both
+// lists front to back. A word with no text after trimming says nothing and is
+// left out. A word keeps its timing only when both ends are there, the start is
+// not negative and the end is not before the start; anything else is the
+// text-only case above rather than a guess. The result is never nil, so an
+// answer with no words says "words":[] and not null.
+func (r assemblyAIResponse) wordTimings(limit int) []streamWord {
+	words := make([]streamWord, 0, min(len(r.Words), limit))
+	for _, w := range r.Words {
+		if len(words) >= limit {
+			break
+		}
+		text := strings.TrimSpace(w.Text)
+		if text == "" {
+			continue
+		}
+		word := streamWord{Text: text}
+		if w.Start != nil && w.End != nil && *w.Start >= 0 && *w.End >= *w.Start {
+			start, end := *w.Start, *w.End
+			word.StartMS, word.EndMS = &start, &end
+		}
+		words = append(words, word)
+	}
+	return words
 }

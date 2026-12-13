@@ -36,7 +36,7 @@ additions. Change a route only together with the client that calls it.
 | `GET /api/credits` | comart | Always `{"low":false,"remaining":null}`. The server tracks no balance. comart calls it after each explanation. |
 | `POST /api/screenshot` | comart (desktop app) | Linux/GNOME and macOS (other platforms answer 501; macOS needs Screen Recording permission for the service in System Settings → Privacy & Security). Opens the desktop's interactive area selection (the GNOME portal, or macOS `screencapture -i -s`; one drag, captured on mouse release), stores the image in memory under an unguessable id, and returns `{"id", "thumb", "width", "height"}`. The full image never leaves the backend; the client keeps the id and a small thumbnail. The capture file is deleted as soon as it is read, including on a failed or oversized read; on macOS it lives in a private temp directory that is removed on every path, a second request while a selection is open gets 429 (not 409, which comart reads as a cancel), and ending the request kills `screencapture`. One Ask card is capped at 10 screenshots and 8 MiB of base64; images are scaled to a 1200px long edge (PNG under 512 KiB, otherwise JPEG) to keep each request within the Ask models' image limits. |
 | `POST /api/screenshot/release` | comart (desktop app) | Deletes screenshots by id: `{"ids":[…]}`. Called when a non-Ask Stop discards a take and when the Ask card (the parent of every round) closes. Idempotent; a two-hour idle TTL is the backstop. |
-| `POST /api/transcribe/stream` | comart (desktop app, its Electron main process) | The body is one recording streamed while it is made (`audio/*` or `video/*`). Sends it to the selected provider's live API: AssemblyAI `/v1/transcribe/live` or Deepgram `wss://api.deepgram.com/v1/listen`, with `ffmpeg` decoding the WebM/Opus stream to PCM. Answer: `{"text": …}`, plus `"first_word_ms"` and `"last_word_ms"` (milliseconds from the first sample) when the provider aligned the words — AssemblyAI does, and comart cuts the microphone clip's lead-in/lead-out there. Optional query `timestamps`: exactly `0` or `false` asks AssemblyAI for `"timestamps": false` and the answer is `{"text": …}` only; no query or any other value (`FALSE`, `off`, …) keeps the word timings. Deepgram ignores it. |
+| `POST /api/transcribe/stream` | comart (desktop app, its Electron main process) | The body is one recording streamed while it is made (`audio/*` or `video/*`). Sends it to the selected provider's live API: AssemblyAI `/v1/transcribe/live` or Deepgram `wss://api.deepgram.com/v1/listen`, with `ffmpeg` decoding the WebM/Opus stream to PCM. Answer: `{"text": …}`, plus `"first_word_ms"` and `"last_word_ms"` (milliseconds from the first sample) when the provider aligned the words — AssemblyAI does, and comart cuts the microphone clip's lead-in/lead-out there. Optional query `timestamps`: exactly `0` or `false` asks AssemblyAI for `"timestamps": false` and the answer is `{"text": …}` only; no query or any other value (`FALSE`, `off`, …) keeps the word timings. Optional query `words`: exactly `1` adds `"words": [{"text", "start_ms", "end_ms"}, …]`, every word in transcript order and in the same time base, from either provider (a word the provider could not align has `text` only; at most 2000; `[]` when there are none, which on AssemblyAI is a take where nothing was heard, while Deepgram answers such a take with its usual 502 `deepgram returned no transcript`), and asks AssemblyAI for timestamps even beside `timestamps=0`; comart's listening card loops a word or a phrase of the clip with it. Any other value, or none, leaves the answer byte for byte as before. Deepgram ignores `timestamps` (its answer never has `first_word_ms` or `last_word_ms`), and its request is the same with or without `words`. |
 | `POST /api/transcribe-verbatim` | daily-dictation | Multipart field `audio` (one segment file). Sends it to OpenRouter's MAI-Transcribe-2 (verbatim, word timestamps) and returns `{"lines": […], "words": […]}` with seconds timings. |
 | `POST /api/memoir/check` | Cairn; comart (desktop app) | Proofreads an entry (`{"content": …}`, max 12000 UTF-16 code units). Optional `"context": [{"question", "answer"}, …]`: the conversation the entry is the latest message of, oldest first, read for meaning and never checked (comart's Ask card; the newest turns within 24000 UTF-16 code units are kept). Plain JSON. |
 
@@ -287,9 +287,25 @@ timestamps are within about 20 ms of each other, in both directions
 (comart's `docs/word-timestamps.md` has the table). A caller that
 only wants the text can send `?timestamps=0` (or exactly `false`): the config
 part then says `"timestamps":false` and the answer carries neither field.
-comart sends no query, so it keeps its timings. No client sends the
-query today; the option stays because it is cheap to keep, and that page
+comart sends no `timestamps` query, so it keeps its timings. No client sends
+that query today; the option stays because it is cheap to keep, and that page
 discusses it for the takes that play no clip (the white and violet Stops).
+
+Since 2026-12-13 a caller can also send `?words=1` (exactly `1`: no query or
+any other value, `0`, `true`, ` 1`, `01`, `Words=1`, leaves the request to
+AssemblyAI and the answer byte for byte as they were). The answer then also carries `"words"`: every word AssemblyAI
+returned, in transcript order, as `{"text":"Hello,","start_ms":1200,"end_ms":1500}`,
+in the same time base as `first_word_ms` (milliseconds from the first sample).
+A word AssemblyAI could not align is `{"text":…}` alone, so a client can still
+match it to its own words by the text; a word never has one time without the
+other. The list is `[]` when nothing was heard and stops at 2000 words (a
+two-minute take has about 600 at most), while `first_word_ms` and
+`last_word_ms` still come from every word. `words=1` asks AssemblyAI for
+timestamps even when the same request says `timestamps=0`. comart asks for it
+on a headphones take only: its listening card loops one word, or a phrase, of
+the clip it plays. It costs no second transcription and no extra request,
+because AssemblyAI already times every word for the clip trim. Deepgram
+answers it too, from the words it already sends (below).
 
 comart's desktop app streams straight to this route as one chunked HTTP/1.1
 `POST` per take. A page cannot: Chromium refuses a streaming `fetch` upload
@@ -319,7 +335,17 @@ The request asks for `smart_format=true`, `punctuate=true`,
 and `endpointing=300`. ai-service sends the ffmpeg-produced PCM as binary
 WebSocket frames, then sends `{"type":"CloseStream"}`. Deepgram emits `Results`
 at speech boundaries, so the handler joins every final (`is_final: true`)
-transcript and returns the usual `{"text": …}`.
+transcript and returns the usual `{"text": …}`. Each final `Results` also
+lists its words (`channel.alternatives[0].words`, whatever the query asks),
+timed in seconds from the start of the stream, which is ffmpeg's first sample.
+With `?words=1` the answer adds them as AssemblyAI's are added: in arrival
+order, from the same final segments as the text, `punctuated_word` (else
+`word`) as the text, the seconds rounded to `start_ms`/`end_ms`, and a word
+whose times are missing or make no sense as text only. The Deepgram request
+is the same with or without it, and the answer never has `first_word_ms` or
+`last_word_ms`. A take with no final text is still the 502 `deepgram returned
+no transcript`, with `?words=1` too; `"words": []` comes only beside text whose
+final segments carried no words.
 
 Measured end to end on 2026-10-27 through comart’s transport at the time, the
 WebSocket route `GET /api/transcribe/ws` (removed on 2026-11-22), with real
@@ -347,7 +373,7 @@ post-stop time (from end of audio input to the final response), for example:
 transcribe[deepgram]: type=audio/webm status=200 audio=6.08s total=6.42s post-stop=380ms
 ```
 
-The line never includes audio or transcript text.
+The line never includes audio, transcript text or the `words` list.
 
 Every `/api/explain` request logs the selected provider and model, HTTP status,
 outcome, item count, pronunciation lookups and duration:

@@ -28,6 +28,16 @@ const (
 	// live endpoints require.
 	streamSampleRate = 16000
 	streamChannels   = 1
+
+	// maxStreamWords caps the "words" list a ?words=1 answer carries. A take is
+	// at most two minutes (AssemblyAI's live limit is 120 s; comart stops at
+	// 119 s), and even fast speech is under five words a second, so a real
+	// take has at most about 600. The cap is only there so a runaway provider
+	// answer cannot grow ours without bound: comart drops a stream answer over
+	// 1 MiB whole (STREAM_ANSWER_MAX in its app/main.js), transcript and all,
+	// and 2000 words of ordinary length come to about 100 KB. Past the cap the
+	// list stops; first_word_ms and last_word_ms still come from every word.
+	maxStreamWords = 2000
 )
 
 var errStreamTooLarge = errors.New("stream too large")
@@ -183,7 +193,8 @@ func (s *Server) handleTranscribeStream(w http.ResponseWriter, r *http.Request) 
 // (b63fe17); on Universal-3.6 Pro the log shows no measurable difference
 // (README). No query, or any other value (FALSE, off, no, " 0"), keeps them
 // on, so comart's microphone, which sends no query, keeps the timings
-// its clip trim needs. Deepgram returns no timings either way.
+// its clip trim needs. Deepgram ignores it: its answer never has
+// first_word_ms or last_word_ms.
 func wantTimestamps(r *http.Request) bool {
 	switch r.URL.Query().Get("timestamps") {
 	case "0", "false":
@@ -192,13 +203,31 @@ func wantTimestamps(r *http.Request) bool {
 	return true
 }
 
+// wantWords reports whether the caller wants every word with its timing, not
+// only first_word_ms and last_word_ms (2026-12-13). comart asks for it on a
+// headphones take only: its listening card loops one word, or a phrase, of the
+// clip it plays, and AssemblyAI already times every word for the clip trim,
+// so this costs no second transcription and no extra request. Only the exact
+// value ?words=1 turns it on; no query or any other value (0, true, " 1", 01,
+// Words=1) leaves the answer byte for byte as it was, so comart's microphone
+// takes and every other caller see no change. Asking for the words
+// asks AssemblyAI for timestamps even when the same request says
+// timestamps=0, because the list is nothing but timings. Deepgram times every
+// word in its final Results whatever is asked, so there the words cost
+// nothing either and its request is the same with or without this (deepgram.go,
+// appendDeepgramWords).
+func wantWords(r *http.Request) bool {
+	return r.URL.Query().Get("words") == "1"
+}
+
 // streamAssemblyAI pipes the incoming recording through ffmpeg into one
 // persistent AssemblyAI /v1/transcribe/live request. The request body is
 // multipart with config first and audio second, exactly as AssemblyAI requires.
 func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *cappedReader, metrics *streamMetrics) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	timestamps := wantTimestamps(r)
+	words := wantWords(r)
+	timestamps := wantTimestamps(r) || words
 
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -228,7 +257,8 @@ func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *
 		// which is the only honest T1 in a room with a fan and a clock in it
 		// (measured, 2026-10-28: energy-only onset detection anchored on the
 		// noise in 2 of 8 real recordings and left 2.4s and 4.9s of silence).
-		// A caller that asks for timestamps=0 gets "timestamps":false.
+		// A caller that asks for timestamps=0 gets "timestamps":false, unless
+		// it also asks for words=1, which is made of those timings.
 		if _, e = fmt.Fprintf(part, `{"sample_rate":%d,"channels":%d,"timestamps":%t}`, streamSampleRate, streamChannels, timestamps); e != nil {
 			err = e
 			return
@@ -316,6 +346,12 @@ func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *
 		if ms, ok := out.lastWordMS(); ok {
 			answer["last_word_ms"] = ms
 		}
+	}
+	// The words, like the text, go only into the answer: the request log line
+	// (handleTranscribeStream) carries timings and the status, never what was
+	// said. A ?words=1 answer always has the key, [] when nothing was heard.
+	if words {
+		answer["words"] = out.wordTimings(maxStreamWords)
 	}
 	writeJSON(w, http.StatusOK, answer)
 }
