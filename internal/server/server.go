@@ -51,6 +51,11 @@ type Server struct {
 	// unset; /api/ask then offers no image tools and behaves as before.
 	images *brave.Client
 
+	// liveProviders and liveProvider are the recognizers /api/live can use and
+	// the one it uses now, switched by the tray picker.
+	liveProviders []string
+	liveProvider  atomic.Value // string
+
 	httpShort *http.Client // streaming transcription (10 min backstop)
 
 	// transcribeProviders is every provider config.Load found, and
@@ -62,6 +67,10 @@ type Server struct {
 	// inflight counts running handlers, so Drain can wait for handlers that
 	// http.Server.Close cut off.
 	inflight sync.WaitGroup
+
+	liveMu     sync.Mutex
+	liveOpen   map[*liveOut]struct{} // the POST /api/live sessions (EndLive)
+	liveClosed bool
 }
 
 // Model endpoints. OpenRouter speaks OpenAI's streaming chat completions, and
@@ -111,6 +120,7 @@ func New(cfg config.Config, st *store.Store) *Server {
 		// only a hung-connection backstop.
 		httpShort:           &http.Client{Timeout: 10 * time.Minute},
 		transcribeProviders: append([]string(nil), cfg.TranscribeProviders...),
+		liveProviders:       append([]string(nil), cfg.LiveProviders...),
 		explainProviders:    append([]string(nil), cfg.ExplainProviders...),
 		explainLLMs:         newExplainLLMs(cfg, hc),
 		askProviders:        append([]string(nil), cfg.AskProviders...),
@@ -124,6 +134,9 @@ func New(cfg config.Config, st *store.Store) *Server {
 	}
 	if cfg.TranscribeProvider != "" {
 		s.transcribeProvider.Store(cfg.TranscribeProvider)
+	}
+	if cfg.LiveProvider != "" {
+		s.liveProvider.Store(cfg.LiveProvider)
 	}
 	if cfg.ExplainProvider != "" {
 		s.explainProvider.Store(cfg.ExplainProvider)
@@ -295,6 +308,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && p == "/api/transcribe/stream":
 		s.handleTranscribeStream(w, r)
+	case r.Method == http.MethodPost && p == "/api/live":
+		s.handleLive(w, r)
 	case p == "/api/explain" && r.Method == http.MethodPost:
 		s.handleExplain(w, r)
 	case p == "/api/ask" && r.Method == http.MethodPost:

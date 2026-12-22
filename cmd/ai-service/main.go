@@ -29,6 +29,7 @@ import (
 // restart. They never expire.
 const (
 	savedTranscribeProviderKey = "transcribe:provider"
+	savedLiveProviderKey       = "live:provider"
 	savedExplainProviderKey    = "explain:provider"
 	savedAskProviderKey        = "ask:provider"
 	savedMemoirProviderKey     = "memoir:provider"
@@ -76,14 +77,21 @@ func main() {
 	// provider still has a key: removing a key must not leave a route pointing
 	// at a service that is no longer configured.
 	multiTranscribe := len(cfg.TranscribeProviders) > 1
+	multiLive := len(cfg.LiveProviders) > 1
 	multiExplain := len(cfg.ExplainProviders) > 1
 	multiAsk := len(cfg.AskProviders) > 1
 	multiMemoir := len(cfg.MemoirProviders) > 1
-	picker := multiTranscribe || multiExplain || multiAsk || multiMemoir
+	picker := multiTranscribe || multiLive || multiExplain || multiAsk || multiMemoir
 	if multiTranscribe {
 		if saved, ok := st.Get(savedTranscribeProviderKey); ok && app.SetTranscribeProvider(saved) {
 			cfg.TranscribeProvider = saved
 			log.Printf("transcribe provider: %s (saved by the tray picker)", saved)
+		}
+	}
+	if multiLive {
+		if saved, ok := st.Get(savedLiveProviderKey); ok && app.SetLiveProvider(saved) {
+			cfg.LiveProvider = saved
+			log.Printf("live provider: %s (saved by the tray picker)", saved)
 		}
 	}
 	if multiExplain {
@@ -118,6 +126,8 @@ func main() {
 		// (5 MiB JSON, 25 MiB /api/transcribe/stream) instead.
 	}
 
+	srv.RegisterOnShutdown(app.EndLive)
+
 	// Graceful shutdown: drain in-flight requests, then close the store, which
 	// checkpoints the WAL. Merriam-Webster lookups that are still running
 	// after their request ends are not waited for; at worst their cache write
@@ -151,6 +161,7 @@ func main() {
 	}()
 
 	log.Printf("transcribe route: %s", cfg.TranscribeRoute())
+	log.Printf("live route: %s", cfg.LiveRoute())
 	log.Printf("explain route: %s", cfg.ExplainRoute())
 	log.Printf("ask route: %s", cfg.AskRoute())
 	log.Printf("memoir route: %s", cfg.MemoirRoute())
@@ -172,6 +183,8 @@ func main() {
 			switch kind {
 			case tray.PickTranscribe:
 				st.Set(savedTranscribeProviderKey, provider, 0)
+			case tray.PickLive:
+				st.Set(savedLiveProviderKey, provider, 0)
 			case tray.PickExplain:
 				st.Set(savedExplainProviderKey, provider, 0)
 			case tray.PickAsk:

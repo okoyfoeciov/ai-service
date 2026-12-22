@@ -754,6 +754,8 @@ func TestBilledRoutesDemandTheClientsContentType(t *testing.T) {
 		{"/api/memoir/check", "application/x-www-form-urlencoded"},
 		{"/api/transcribe/stream", "text/plain"},
 		{"/api/transcribe/stream", ""},
+		{"/api/live", "text/plain"},
+		{"/api/live", ""},
 	} {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{}`))
 		req.Host = "127.0.0.1:8770"

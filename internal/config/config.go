@@ -95,6 +95,12 @@ type Config struct {
 	// entry of MemoirProviders, unless main restores a selection saved by the
 	// tray picker.
 	MemoirProvider string
+	// LiveProviders lists the recognizers /api/live can use, in a fixed order
+	// (Deepgram, AssemblyAI), from the same two keys as /api/transcribe/stream.
+	// LiveProvider is the one it starts on, unless main restores a selection
+	// saved by the tray picker.
+	LiveProviders []string
+	LiveProvider  string
 	// MemoirModel is the Claude model id for Memoir's Claude choice
 	// (claude-opus-5-5). When MEMOIR_MODEL is unset it defaults to that. The
 	// OpenRouter choice's model is fixed.
@@ -261,7 +267,7 @@ func Load() (Config, []string, error) {
 	return c, missing, nil
 }
 
-// resolveTranscribe collects the /api/transcribe/stream providers. An empty
+// resolveTranscribe collects the /api/transcribe/stream and /api/live providers. An empty
 // variable counts as unset, because .env.example ships empty lines.
 func (c *Config) resolveTranscribe() error {
 	if c.AssemblyAIKey != "" {
@@ -275,6 +281,13 @@ func (c *Config) resolveTranscribe() error {
 			"/api/transcribe/stream has no provider. Set at least one in ai-service.env")
 	}
 	c.TranscribeProvider = c.TranscribeProviders[0]
+	if c.DeepgramAPIKey != "" {
+		c.LiveProviders = append(c.LiveProviders, ProviderDeepgram)
+	}
+	if c.AssemblyAIKey != "" {
+		c.LiveProviders = append(c.LiveProviders, ProviderAssemblyAI)
+	}
+	c.LiveProvider = c.LiveProviders[0]
 	return nil
 }
 
@@ -410,6 +423,33 @@ func transcribeProviderName(provider string) string {
 	switch provider {
 	case ProviderAssemblyAI:
 		return "AssemblyAI Universal-3.6 Pro"
+	case ProviderDeepgram:
+		return "Deepgram Nova-3"
+	}
+	return provider
+}
+
+// LiveRoute is one line saying where /api/live goes, for the startup log.
+func (c Config) LiveRoute() string {
+	var parts []string
+	for _, p := range c.LiveProviders {
+		parts = append(parts, liveProviderName(p))
+	}
+	switch len(parts) {
+	case 0:
+		return "none (neither ASSEMBLYAI_API_KEY nor DEEPGRAM_API_KEY is set)"
+	case 1:
+		return parts[0]
+	}
+	return strings.Join(parts, " and ") +
+		fmt.Sprintf(" (%d providers; tray picker, starting on %s)", len(parts), liveProviderName(c.LiveProvider))
+}
+
+// liveProviderName is the short human name used in the startup log.
+func liveProviderName(provider string) string {
+	switch provider {
+	case ProviderAssemblyAI:
+		return "AssemblyAI 3.7 Realtime-Agent"
 	case ProviderDeepgram:
 		return "Deepgram Nova-3"
 	}

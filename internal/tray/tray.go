@@ -40,6 +40,7 @@ var (
 // Pick kinds, also used as the cache-key prefix by main.
 const (
 	PickTranscribe = "transcribe"
+	PickLive       = "live"
 	PickExplain    = "explain"
 	PickAsk        = "ask"
 	PickMemoir     = "memoir"
@@ -50,6 +51,9 @@ type Controller interface {
 	TranscribeProviders() []string
 	TranscribeProvider() string
 	SetTranscribeProvider(string) bool
+	LiveProviders() []string
+	LiveProvider() string
+	SetLiveProvider(string) bool
 	ExplainProviders() []string
 	ExplainProvider() string
 	SetExplainProvider(string) bool
@@ -81,6 +85,15 @@ func pickerSections(c Controller) []section {
 			tip:       "The provider /api/transcribe/stream uses",
 			providers: providers,
 			current:   c.TranscribeProvider(),
+		})
+	}
+	if providers := c.LiveProviders(); len(providers) > 1 {
+		sections = append(sections, section{
+			kind:      PickLive,
+			title:     "Live radio captions with",
+			tip:       "The provider /api/live uses; a radio that is playing switches at once",
+			providers: providers,
+			current:   c.LiveProvider(),
 		})
 	}
 	if providers := c.ExplainProviders(); len(providers) > 1 {
@@ -135,6 +148,13 @@ func providerLabel(kind, provider string) string {
 		case config.ProviderDeepgram:
 			return "Deepgram Nova-3"
 		}
+	case PickLive:
+		switch provider {
+		case config.ProviderAssemblyAI:
+			return "AssemblyAI 3.7 Realtime-Agent"
+		case config.ProviderDeepgram:
+			return "Deepgram Nova-3"
+		}
 	case PickExplain:
 		switch provider {
 		case config.ProviderClaude:
@@ -166,6 +186,8 @@ func setProvider(c Controller, kind, provider string) bool {
 	switch kind {
 	case PickTranscribe:
 		return c.SetTranscribeProvider(provider)
+	case PickLive:
+		return c.SetLiveProvider(provider)
 	case PickExplain:
 		return c.SetExplainProvider(provider)
 	case PickAsk:

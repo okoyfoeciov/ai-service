@@ -7,8 +7,8 @@ import (
 )
 
 type fakeController struct {
-	transcribe, explain, ask, memoir       []string
-	currentT, currentE, currentA, currentM string
+	transcribe, live, explain, ask, memoir           []string
+	currentT, currentL, currentE, currentA, currentM string
 }
 
 func (f *fakeController) TranscribeProviders() []string { return f.transcribe }
@@ -17,6 +17,17 @@ func (f *fakeController) SetTranscribeProvider(p string) bool {
 	for _, v := range f.transcribe {
 		if v == p {
 			f.currentT = p
+			return true
+		}
+	}
+	return false
+}
+func (f *fakeController) LiveProviders() []string { return f.live }
+func (f *fakeController) LiveProvider() string    { return f.currentL }
+func (f *fakeController) SetLiveProvider(p string) bool {
+	for _, v := range f.live {
+		if v == p {
+			f.currentL = p
 			return true
 		}
 	}
@@ -105,6 +116,8 @@ func TestProviderLabels(t *testing.T) {
 	cases := []struct{ kind, provider, want string }{
 		{PickTranscribe, config.ProviderAssemblyAI, "AssemblyAI Universal-3.6 Pro"},
 		{PickTranscribe, config.ProviderDeepgram, "Deepgram Nova-3"},
+		{PickLive, config.ProviderAssemblyAI, "AssemblyAI 3.7 Realtime-Agent"},
+		{PickLive, config.ProviderDeepgram, "Deepgram Nova-3"},
 		{PickExplain, config.ProviderClaude, "Claude Platform Opus 5.5 (thinking medium)"},
 		{PickExplain, config.ProviderOpenRouter, "OpenRouter GPT-6.2 Sol (fast, thinking low)"},
 		{PickAsk, config.ProviderClaude, "Claude Platform Opus 5.5 (search + fetch, thinking medium)"},
@@ -116,6 +129,23 @@ func TestProviderLabels(t *testing.T) {
 		if got := providerLabel(tc.kind, tc.provider); got != tc.want {
 			t.Errorf("%s/%s: got %q, want %q", tc.kind, tc.provider, got, tc.want)
 		}
+	}
+}
+
+// The live radio has its own section and its own choice: picking there leaves
+// the recordings' provider alone.
+func TestLivePicker(t *testing.T) {
+	both := []string{config.ProviderDeepgram, config.ProviderAssemblyAI}
+	c := &fakeController{transcribe: both, currentT: config.ProviderDeepgram, live: both, currentL: config.ProviderDeepgram}
+	sections := pickerSections(c)
+	if len(sections) != 2 || sections[1].kind != PickLive || sections[1].current != config.ProviderDeepgram {
+		t.Fatalf("sections %+v", sections)
+	}
+	if !setProvider(c, PickLive, config.ProviderAssemblyAI) || c.currentL != config.ProviderAssemblyAI || c.currentT != config.ProviderDeepgram {
+		t.Errorf("live %q transcribe %q", c.currentL, c.currentT)
+	}
+	if setProvider(c, PickLive, config.ProviderClaude) {
+		t.Error("selected a live provider that is none")
 	}
 }
 
