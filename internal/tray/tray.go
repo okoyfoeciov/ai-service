@@ -90,8 +90,8 @@ func pickerSections(c Controller) []section {
 	if providers := c.LiveProviders(); len(providers) > 1 {
 		sections = append(sections, section{
 			kind:      PickLive,
-			title:     "Live radio captions with",
-			tip:       "The provider /api/live uses; a radio that is playing switches at once",
+			title:     "Live captions with",
+			tip:       "The provider /api/live uses; captions that are on switch at once",
 			providers: providers,
 			current:   c.LiveProvider(),
 		})

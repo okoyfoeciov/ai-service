@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-// POST /api/live: live radio for comart's captions. One connection to the
+// POST /api/live: live captions for comart. Two sources, told apart by the
+// Content-Type: a radio station (application/json, here) and the PC's own
+// sound, which comart uploads (audio/pcm, live_pc.go).
+//
+// The radio. One connection to the
 // station, one decode, two uses of the same samples: 48 kHz stereo for the
 // client to play, 16 kHz mono for the live recognizer. Both start at the same
 // first sample, so ONE clock (milliseconds from it) times the audio and every
@@ -22,15 +26,19 @@ import (
 // heard.
 //
 // It is billed (the recognizer, per second of audio), so it is a POST that
-// must say application/json, like the other billed routes: a web page cannot
-// send that without a preflight, which nothing here answers. Never a GET.
+// must say application/json or audio/pcm, like the other billed routes: a web
+// page cannot send those without a preflight, which nothing here answers.
+// Never a GET.
 //
 // The answer never ends by itself while the station plays. It is frames of
 // [1 byte type][4 bytes length, big endian][payload]:
 //
 //	1  PCM, s16le stereo 48 kHz, contiguous from sample 0
-//	2  JSON: {"t":"words","words":[{"w","s","e"}]}  final words, in
-//	         order, never revised (s, e: ms)
+//	2  JSON: {"t":"words","to","words":[{"w","s","e"}]}  final words, in
+//	         order, never revised (s, e: ms), for the sound up to "to"
+//	         {"t":"interim","to","words":[…]} the PC's sound only: all that
+//	         is said after the last final word, as heard so far. The next
+//	         "interim" replaces it, and "words" the part of it up to its "to".
 //	         {"t":"radio","ok":bool} the station's connection, on a change
 //	         {"t":"stt","ok":bool}   the recognizer's, on a change
 //
@@ -76,6 +84,9 @@ type liveOut struct {
 	cancel context.CancelFunc
 	// repick is poked when the tray picks another recognizer.
 	repick chan struct{}
+	// sttLost: the client was told the recognizer is gone. runLiveSTT's, and
+	// runPC's once that has returned.
+	sttLost bool
 }
 
 func (o *liveOut) send(kind byte, data []byte) {
@@ -164,20 +175,39 @@ func (s *Server) closeLive(out *liveOut) {
 }
 
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
-	if !requireType(w, r, "application/json", isJSON) {
+	pc := false
+	if !requireType(w, r, "application/json or "+livePCType, func(mt string) bool {
+		pc = mt == livePCType
+		return pc || isJSON(mt)
+	}) {
 		return
 	}
-	var req struct {
-		Station string `json:"station"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
-		jsonError(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	station, ok := liveStations[req.Station]
-	if !ok {
-		jsonError(w, "unknown station", http.StatusBadRequest)
-		return
+	source, station := "pc", ""
+	control := http.NewResponseController(w)
+	if pc {
+		// Read the upload while the answer is being written, a refusal too:
+		// without it Go throws the upload away first.
+		if err := control.EnableFullDuplex(); err != nil {
+			jsonError(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		// What is left of an upload, or its read deadline, must not meet the
+		// next request.
+		w.Header().Set("Connection", "close")
+	} else {
+		var req struct {
+			Station string `json:"station"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+			jsonError(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		url, ok := liveStations[req.Station]
+		if !ok {
+			jsonError(w, "unknown station", http.StatusBadRequest)
+			return
+		}
+		source, station = req.Station, url
 	}
 	if s.LiveProvider() == "" {
 		jsonError(w, "live captions need DEEPGRAM_API_KEY or ASSEMBLYAI_API_KEY", http.StatusServiceUnavailable)
@@ -191,6 +221,10 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if pc {
+		// A read waiting for sound does not end with ctx.
+		defer context.AfterFunc(ctx, func() { control.SetReadDeadline(time.Now()) })()
+	}
 	out := &liveOut{ch: make(chan liveFrame, liveQueue), cancel: cancel, repick: make(chan struct{}, 1)}
 	if !s.openLive(out) {
 		jsonError(w, "shutting down", http.StatusInternalServerError)
@@ -201,18 +235,27 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var stats liveStats
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer cancel()
-		if err := runRadio(ctx, station, out, ring, &stats); err != nil && ctx.Err() == nil {
-			log.Printf("live: decoder: %v", err)
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		s.runLiveSTT(ctx, out, ring, &stats)
-	}()
+	if pc {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer cancel()
+			s.runPC(ctx, r.Body, out, ring, &stats)
+		}()
+	} else {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer cancel()
+			if err := runRadio(ctx, station, out, ring, &stats); err != nil && ctx.Err() == nil {
+				log.Printf("live: decoder: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			s.runLiveSTT(ctx, out, ring, &stats, liveHow{from: liveSTTStart})
+		}()
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "application/octet-stream")
@@ -241,8 +284,8 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	}
 	cancel()
 	wg.Wait()
-	log.Printf("live: station=%s provider=%s duration=%s stt_audio=%ds words=%d radio_reconnects=%d gaps=%d stt_reconnects=%d stt_switches=%d",
-		req.Station, s.LiveProvider(), time.Since(started).Round(time.Second), stats.sttBytes.Load()/liveSTTBPS,
+	log.Printf("live: source=%s provider=%s duration=%s stt_audio=%ds words=%d radio_reconnects=%d gaps=%d stt_reconnects=%d stt_switches=%d",
+		source, s.LiveProvider(), time.Since(started).Round(time.Second), stats.sttBytes.Load()/liveSTTBPS,
 		stats.words.Load(), stats.radioReconnects.Load(), stats.gaps.Load(), stats.sttReconnects.Load(), stats.sttSwitches.Load())
 }
 

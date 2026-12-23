@@ -56,7 +56,7 @@ window hands its MediaRecorder chunks to its Electron main process over IPC,
 because Chromium refuses a streaming `fetch` upload over HTTP/1.1 from a page.
 There is no WebSocket transport: `GET /api/transcribe/ws` was removed on
 2026-11-22. The tray (`internal/tray`) has
-**Transcribe with**, **Live radio captions with**, **Explain with**, **Ask with** and **Memoir with**
+**Transcribe with**, **Live captions with**, **Explain with**, **Ask with** and **Memoir with**
 sections, each shown only when that route has more than one configured
 provider. Every LLM entry's label ends with its thinking effort, read from
 `internal/config` ("thinking medium", "thinking low"). Linux's tray is a small
@@ -67,8 +67,8 @@ interval; macOS links Cocoa, so its build needs cgo.
 To add a transcribe provider later, extend `resolveTranscribe` with its key,
 add its `providerLabel` in `internal/tray`, and add a live case to
 `handleTranscribeStream` in `internal/server/transcribe_stream.go`. There is no
-batch fallback: a provider must implement streaming. A live radio provider is
-a `liveSTT` function, chosen by name in `runLiveSTT`, plus its `LiveProviders`
+batch fallback: a provider must implement streaming. A live captions provider is
+a `liveSTT` function that says final and interim words, chosen by name in `runLiveSTT`, plus its `LiveProviders`
 entry, `liveProviderName` and `providerLabel`. To add an explain provider,
 extend `resolveExplain` and `newExplainLLMs` and add its `providerLabel`; the
 ask and Memoir routes follow the same pattern in `resolveAsk`/`newAskLLMs` and
@@ -131,8 +131,8 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   left on disk. Memoir's
   `/api/memoir/check` and comart's streaming transcription route
   (`POST /api/transcribe/stream`; AssemblyAI live, buffered for others) and its
-  live radio (`POST /api/live`, 2026-12-22: `live.go`, `live_radio.go`,
-  `live_stt.go`, `live_assemblyai.go`) are
+  live captions (`POST /api/live`, 2026-12-22: `live.go`, `live_radio.go`,
+  `live_stt.go`, `live_assemblyai.go`; the PC's sound, 2026-12-23: `live_pc.go`) are
   the deliberate additions. Change a route only together with the client that
   calls it.
 

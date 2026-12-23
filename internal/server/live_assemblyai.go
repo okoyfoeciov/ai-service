@@ -15,7 +15,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-// AssemblyAI's streaming API, for the live radio. Not the recordings' API in
+// AssemblyAI's streaming API, for the live captions. Not the recordings' API in
 // assemblyai.go: another host, another protocol, another model.
 var assemblyAIStreamURL = "wss://streaming.assemblyai.com/v3/ws"
 
@@ -122,7 +122,7 @@ func (r *pcmRing) readFull(ctx context.Context, pos int64, size int) (int64, []b
 // liveAssemblyAI: AssemblyAI 3.7 Realtime-Agent in manual mode, turns closed
 // by turnCutter. Billed for the time the session is OPEN, so every way out
 // ends it with Terminate: a socket that only drops can go on being billed.
-func (s *Server) liveAssemblyAI(ctx context.Context, ring *pcmRing, from int64, stats *liveStats, final func(int64, []liveWord)) error {
+func (s *Server) liveAssemblyAI(ctx context.Context, ring *pcmRing, from int64, stats *liveStats, say liveSay) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pos, chunk, err := ring.readFull(ctx, from, aaiChunk)
@@ -214,6 +214,15 @@ func (s *Server) liveAssemblyAI(ctx context.Context, ring *pcmRing, from int64, 
 	defer func() { cancel(); <-sent }()
 
 	ms := func(pos int64) int64 { return pos * 1000 / liveSTTBPS }
+	timed := func(got []aaiWord) []liveWord {
+		words := make([]liveWord, 0, len(got))
+		for _, w := range got {
+			if w.Text != "" {
+				words = append(words, liveWord{w.Text, ms(start) + w.Start, ms(start) + w.End})
+			}
+		}
+		return words
+	}
 	var partial aaiMessage
 	for {
 		var m aaiMessage
@@ -226,6 +235,9 @@ func (s *Server) liveAssemblyAI(ctx context.Context, ring *pcmRing, from int64, 
 		}
 		if !m.EndOfTurn {
 			partial = m
+			if words := timed(m.Words); len(words) > 0 {
+				say.interim(words[len(words)-1].EndMS, words)
+			}
 			continue
 		}
 		if partial.TurnOrder != m.TurnOrder {
@@ -233,13 +245,10 @@ func (s *Server) liveAssemblyAI(ctx context.Context, ring *pcmRing, from int64, 
 		}
 		got := restoreLost(partial.Words, m.Words)
 		partial = aaiMessage{}
-		words := make([]liveWord, 0, len(got))
+		words := timed(got)
 		var end int64
-		for _, w := range got {
-			if w.Text != "" {
-				words = append(words, liveWord{w.Text, ms(start) + w.Start, ms(start) + w.End})
-				end = max(end, ms(start)+w.End)
-			}
+		for _, w := range words {
+			end = max(end, w.EndMS)
 		}
 		mu.Lock()
 		if len(cuts) > 0 { // one final for each
@@ -247,6 +256,6 @@ func (s *Server) liveAssemblyAI(ctx context.Context, ring *pcmRing, from int64, 
 			cuts = cuts[1:]
 		}
 		mu.Unlock()
-		final(end, words)
+		say.final(end, words)
 	}
 }

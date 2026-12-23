@@ -40,6 +40,13 @@ func (r *pcmRing) write(b []byte) {
 	r.fresh = make(chan struct{})
 }
 
+// size is how much audio the session has had: the offset the next write goes to.
+func (r *pcmRing) size() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.end
+}
+
 // read waits for audio at pos and returns up to limit bytes of it, with the
 // offset they start at: later than pos only when pos has left the ring.
 func (r *pcmRing) read(ctx context.Context, pos int64, limit int) (int64, []byte, error) {
@@ -63,17 +70,65 @@ func (r *pcmRing) read(ctx context.Context, pos int64, limit int) (int64, []byte
 }
 
 // liveSTT is one connection to a live recognizer: it sends the ring from
-// offset `from` until ctx or the connection ends, and calls final for every
-// span the recognizer will not revise, in order, with times in milliseconds
-// of the session's clock. Another provider is another one of these.
-type liveSTT func(ctx context.Context, ring *pcmRing, from int64, stats *liveStats, final func(endMS int64, words []liveWord)) error
+// offset `from` until ctx or the connection ends, and says what it hears.
+// Another provider is another one of these.
+type liveSTT func(ctx context.Context, ring *pcmRing, from int64, stats *liveStats, say liveSay) error
+
+// liveSay is where a recognizer's words go, with times in milliseconds of the
+// session's clock.
+type liveSay struct {
+	// final: every span the recognizer will not revise, in order.
+	final func(endMS int64, words []liveWord)
+	// interim: all it has heard since the last final span, so far, from the
+	// sound up to toMS. Each one replaces the one before.
+	interim func(toMS int64, words []liveWord)
+	// private: the sound is the owner's, not a public station's. It must not
+	// be kept to train on, where the provider takes that per request.
+	private bool
+}
+
+// liveHow is what differs between the sources.
+type liveHow struct {
+	from int64 // where in the ring to start
+	// now: words are read as they are said (the PC's sound), so interim words
+	// go out too, and a new connection replays liveReplay at most. The radio
+	// is heard late, and wants every word instead.
+	now bool
+}
+
+// liveReplay: how far back a new connection starts when captions must be of
+// now. More would only show words long gone.
+const liveReplay = 5 * liveSTTBPS
 
 // runLiveSTT keeps a recognizer connected. A new connection starts where the
 // last final span ended, so no word is lost and none comes twice; so does
 // the one after a tray pick, on the provider picked.
-func (s *Server) runLiveSTT(ctx context.Context, out *liveOut, ring *pcmRing, stats *liveStats) {
-	done := int64(liveSTTStart) * 1000 / liveSTTBPS
-	up, told, switched := false, false, false
+func (s *Server) runLiveSTT(ctx context.Context, out *liveOut, ring *pcmRing, stats *liveStats, how liveHow) {
+	done := how.from * 1000 / liveSTTBPS
+	up, switched := false, false
+	pending := ""     // the interim words the client has, as they were sent
+	reach := int64(0) // the middle of the last of them
+	send := func(t string, to int64, words []liveWord) {
+		out.event(map[string]any{"t": t, "to": to, "words": words})
+	}
+	fresh := func(words []liveWord) []liveWord {
+		kept := words[:0]
+		for _, w := range words {
+			if w.EndMS > done { // a replay's words at the seam
+				kept = append(kept, w)
+			}
+		}
+		return kept
+	}
+	working := func() {
+		if !up {
+			up = true
+			if out.sttLost {
+				out.sttLost = false
+				out.state("stt", true)
+			}
+		}
+	}
 	wait := time.Duration(0)
 	for first := true; ctx.Err() == nil; first = false {
 		if switched {
@@ -106,27 +161,46 @@ func (s *Server) runLiveSTT(ctx context.Context, out *liveOut, ring *pcmRing, st
 				}
 			}
 		}()
+		if how.now {
+			done = max(done, (ring.size()-liveReplay)*1000/liveSTTBPS)
+		}
 		from := done * liveSTTBPS / 1000 &^ 1
-		_ = provider(conn, ring, from, stats, func(endMS int64, words []liveWord) {
+		say := liveSay{private: how.now, interim: func(int64, []liveWord) {}}
+		say.final = func(endMS int64, words []liveWord) {
 			wait = 0
-			if !up {
-				up = true
-				if told {
-					out.state("stt", true)
-				}
-			}
-			kept := words[:0]
-			for _, w := range words {
-				if w.EndMS > done { // a replay's words at the seam
-					kept = append(kept, w)
-				}
-			}
+			working()
+			words = fresh(words)
 			done = max(done, endMS)
-			if len(kept) > 0 {
-				stats.words.Add(int64(len(kept)))
-				out.event(map[string]any{"t": "words", "words": kept})
+			if len(words) > 0 || pending != "" {
+				stats.words.Add(int64(len(words)))
+				send("words", endMS, words)
 			}
-		})
+			if pending != "" && reach >= endMS {
+				// The client still shows a word past this span. Whatever comes
+				// next settles it, "nothing" too, so that is sent as well.
+				pending = "?"
+			} else {
+				pending = ""
+			}
+		}
+		if how.now {
+			say.interim = func(toMS int64, words []liveWord) {
+				working()
+				words = fresh(words)
+				said := ""
+				for _, w := range words {
+					said += w.Text + " "
+				}
+				if said != pending {
+					pending, reach = said, 0
+					if n := len(words); n > 0 {
+						reach = (words[n-1].StartMS + words[n-1].EndMS) / 2
+					}
+					send("interim", toMS, words)
+				}
+			}
+		}
+		_ = provider(conn, ring, from, stats, say)
 		hangUp()
 		<-watched
 		if ctx.Err() != nil {
@@ -136,8 +210,8 @@ func (s *Server) runLiveSTT(ctx context.Context, out *liveOut, ring *pcmRing, st
 			wait = 0
 			continue // not a loss: nobody is told
 		}
-		if up || !told {
-			up, told = false, true
+		if up || !out.sttLost {
+			up, out.sttLost = false, true
 			out.state("stt", false)
 		}
 		select {
@@ -166,13 +240,13 @@ type deepgramLiveMessage struct {
 	} `json:"channel"`
 }
 
-// liveDeepgram: Nova-3, final results only. Measured on 10 minutes of NPR
+// liveDeepgram: Nova-3, final and interim results. Measured on 10 minutes of NPR
 // (2026-12-22, 1,261 words): Deepgram closes a span at least every ~5 s even
 // when nobody pauses, and with endpointing=10 every word was final within
 // 5.8 s of being spoken (p95 5.1 s; 300 is slower), which is why comart plays
-// 6 s behind. interim_results stays on: spans close on time only with it, and
-// it is what the measurement used. The interims are dropped here.
-func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, stats *liveStats, final func(int64, []liveWord)) error {
+// 6 s behind. interim_results stays on for the radio too, which drops them:
+// spans close on time only with it, and it is what the measurement used.
+func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, stats *liveStats, say liveSay) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	q := url.Values{
@@ -180,6 +254,9 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 		"smart_format": {"true"}, "punctuate": {"true"},
 		"encoding": {"linear16"}, "sample_rate": {strconv.Itoa(streamSampleRate)}, "channels": {strconv.Itoa(streamChannels)},
 		"interim_results": {"true"}, "endpointing": {"10"},
+	}
+	if say.private {
+		q.Set("mip_opt_out", "true")
 	}
 	// Wait for audio first: Deepgram closes a connection that sends none.
 	pos, chunk, err := ring.read(ctx, from, liveSTTBPS/10)
@@ -242,7 +319,7 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 		}
 		var m deepgramLiveMessage
 		if typ != websocket.MessageText || json.Unmarshal(data, &m) != nil ||
-			m.Type != "Results" || !m.IsFinal || len(m.Channel.Alternatives) == 0 {
+			m.Type != "Results" || len(m.Channel.Alternatives) == 0 {
 			continue
 		}
 		words := make([]liveWord, 0, len(m.Channel.Alternatives[0].Words))
@@ -255,6 +332,10 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 				words = append(words, liveWord{text, base + int64(w.Start*1000), base + int64(w.End*1000)})
 			}
 		}
-		final(base+int64((m.Start+m.Duration)*1000), words)
+		if to := base + int64((m.Start+m.Duration)*1000); m.IsFinal {
+			say.final(to, words)
+		} else {
+			say.interim(to, words)
+		}
 	}
 }

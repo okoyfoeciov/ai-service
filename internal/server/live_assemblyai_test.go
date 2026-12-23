@@ -71,8 +71,9 @@ func TestTurnCutterCutsAtAPauseOrAtFiveSeconds(t *testing.T) {
 	}
 }
 
-// fakeAAI answers every ForceEndpoint with one final: a word named after each
-// half second of the audio since the last one, timed on its own clock.
+// fakeAAI answers every ForceEndpoint with a guess, the first word, and then one
+// final: a word for each half second of the audio since the last one, timed on
+// its own clock.
 type fakeAAI struct {
 	t                       *testing.T
 	calls, open, terminated atomic.Int32
@@ -116,8 +117,14 @@ func (f *fakeAAI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for ; (said+1)*liveSTTBPS/2 <= got; said++ {
 				words = append(words, aaiWord{"secret", int64(said*500 + 100), int64(said*500 + 400)})
 			}
-			out, _ := json.Marshal(map[string]any{"type": "Turn", "turn_order": turn, "end_of_turn": true, "words": words})
-			conn.Write(r.Context(), websocket.MessageText, out)
+			for _, end := range []bool{false, true} {
+				some := words
+				if !end {
+					some = words[:min(1, len(words))]
+				}
+				out, _ := json.Marshal(map[string]any{"type": "Turn", "turn_order": turn, "end_of_turn": end, "words": some})
+				conn.Write(r.Context(), websocket.MessageText, out)
+			}
 			if turn++; call == 1 && turn == f.dropAfter {
 				return
 			}
@@ -176,7 +183,7 @@ func TestLiveAssemblyAIReconnectsAndSwitches(t *testing.T) {
 	var stats liveStats
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { defer wg.Done(); s.runLiveSTT(ctx, out, ring, &stats) }()
+	go func() { defer wg.Done(); s.runLiveSTT(ctx, out, ring, &stats, liveHow{from: liveSTTStart}) }()
 
 	var starts []int64
 	lost := 0

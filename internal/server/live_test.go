@@ -169,6 +169,9 @@ func testLive(t *testing.T, closing bool) {
 		defer open.Add(-1)
 		defer conn.CloseNow()
 		call := calls.Add(1)
+		if r.URL.Query().Has("mip_opt_out") {
+			t.Error("the radio is not private")
+		}
 		const step = liveSTTBPS / 2
 		for got, said := 0, 0; ; {
 			typ, b, err := conn.Read(r.Context())
@@ -181,6 +184,9 @@ func testLive(t *testing.T, closing bool) {
 			got += len(b)
 			for ; got >= (said+1)*step; said++ {
 				at := float64(said) / 2
+				conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf( // a guess, which the radio must not send
+					`{"type":"Results","is_final":false,"start":%g,"duration":0.4,"channel":{"alternatives":[{"words":[{"word":"guess","start":%g,"end":%g}]}]}}`,
+					at, at+0.1, at+0.3)))
 				conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf(
 					`{"type":"Results","is_final":true,"start":%g,"duration":0.5,"channel":{"alternatives":[{"words":[{"word":"secret","punctuated_word":"Secret,","start":%g,"end":%g}]}]}}`,
 					at, at+0.1, at+0.4)))
@@ -231,7 +237,9 @@ func testLive(t *testing.T, closing bool) {
 			T     string
 			Words []liveWord
 		}
-		if json.Unmarshal(data, &m) == nil && m.T == "words" {
+		if json.Unmarshal(data, &m) == nil && m.T == "interim" {
+			t.Fatal("the radio got a guess")
+		} else if m.T == "words" {
 			for _, w := range m.Words {
 				starts = append(starts, w.StartMS)
 			}

@@ -123,7 +123,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second, // slowloris guard on headers only
 		// No WriteTimeout: it would cut off a long SSE stream or a slow Memoir
 		// answer. No ReadTimeout either: each handler caps its own body size
-		// (5 MiB JSON, 25 MiB /api/transcribe/stream) instead.
+		// (5 MiB JSON, 25 MiB /api/transcribe/stream) instead, but for the PC's
+		// sound on /api/live, which goes on for as long as the captions do.
 	}
 
 	srv.RegisterOnShutdown(app.EndLive)

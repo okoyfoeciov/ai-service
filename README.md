@@ -35,7 +35,7 @@ calls it.
 | `POST /api/screenshot` | comart (desktop app) | Linux/GNOME and macOS (other platforms answer 501; macOS needs Screen Recording permission for the service in System Settings → Privacy & Security). Opens the desktop's interactive area selection (the GNOME portal, or macOS `screencapture -i -s`; one drag, captured on mouse release), stores the image in memory under an unguessable id, and returns `{"id", "thumb", "width", "height"}`. The full image never leaves the backend; the client keeps the id and a small thumbnail. The capture file is deleted as soon as it is read, including on a failed or oversized read; on macOS it lives in a private temp directory that is removed on every path, a second request while a selection is open gets 429 (not 409, which comart reads as a cancel), and ending the request kills `screencapture`. One Ask card is capped at 10 screenshots and 8 MiB of base64; images are scaled to a 1200px long edge (PNG under 512 KiB, otherwise JPEG) to keep each request within the Ask models' image limits. |
 | `POST /api/screenshot/release` | comart (desktop app) | Deletes screenshots by id: `{"ids":[…]}`. Called when a non-Ask Stop discards a take and when the Ask card (the parent of every round) closes. Idempotent; a two-hour idle TTL is the backstop. |
 | `POST /api/transcribe/stream` | comart (desktop app, its Electron main process) | The body is one recording streamed while it is made (`audio/*` or `video/*`). Sends it to the selected provider's live API: AssemblyAI `/v1/transcribe/live` or Deepgram `wss://api.deepgram.com/v1/listen`, with `ffmpeg` decoding the WebM/Opus stream to PCM. Answer: `{"text": …}`, plus `"first_word_ms"` and `"last_word_ms"` (milliseconds from the first sample) when the provider aligned the words — AssemblyAI does, and comart cuts the microphone clip's lead-in/lead-out there. Optional query `timestamps`: exactly `0` or `false` asks AssemblyAI for `"timestamps": false` and the answer is `{"text": …}` only; no query or any other value (`FALSE`, `off`, …) keeps the word timings. Optional query `words`: exactly `1` adds `"words": [{"text", "start_ms", "end_ms"}, …]`, every word in transcript order and in the same time base, from either provider (a word the provider could not align has `text` only; at most 2000; `[]` when there are none, which on AssemblyAI is a take where nothing was heard, while Deepgram answers such a take with its usual 502 `deepgram returned no transcript`), and asks AssemblyAI for timestamps even beside `timestamps=0`; comart's listening card loops a word or a phrase of the clip with it. Any other value, or none, leaves the answer byte for byte as before. Deepgram ignores `timestamps` (its answer never has `first_word_ms` or `last_word_ms`), and its request is the same with or without `words`. |
-| `POST /api/live` | comart (desktop app, its Electron main process) | Live radio with timed words, for comart's live captions. Body: `{"station": "npr"}` (the NPR Program Stream; the only one). Connects to the station once, decodes it once with `ffmpeg`, and answers an endless `application/octet-stream` of frames, `[1 byte type][4 bytes length, big endian][payload]`: type 1 is PCM (s16le, stereo, 48 kHz, contiguous), type 2 is JSON: `{"t":"words","words":[{"w","s","e"}]}` (final words from the provider the tray picked, never revised; `s` and `e` in ms from the first PCM sample), `{"t":"radio","ok":…}` and `{"t":"stt","ok":…}` (a connection lost or back). The station's burst (~6.4 s) comes at once; words start 6 s in. Both connections are remade without losing or repeating anything while they can be. **Billed per second while it is open**: closing the request ends it. 503 without `DEEPGRAM_API_KEY` and `ASSEMBLYAI_API_KEY`. A tray pick switches a session that is playing: the radio goes on, and the new provider starts at the last final word. |
+| `POST /api/live` | comart (desktop app, its Electron main process) | Live captions for comart, of a radio station or of the PC's own sound. **The radio.** Body: `{"station": "npr"}` (the NPR Program Stream; the only one). Connects to the station once, decodes it once with `ffmpeg`, and answers an endless `application/octet-stream` of frames, `[1 byte type][4 bytes length, big endian][payload]`: type 1 is PCM (s16le, stereo, 48 kHz, contiguous), type 2 is JSON: `{"t":"words","to","words":[{"w","s","e"}]}` (final words from the provider the tray picked, never revised, for the sound up to `to`; times in ms from the first PCM sample), `{"t":"radio","ok":…}` and `{"t":"stt","ok":…}` (a connection lost or back). The station's burst (~6.4 s) comes at once; words start 6 s in. Both connections are remade without losing or repeating anything while they can be. **Billed per second while it is open**: closing the request ends it. 503 without `DEEPGRAM_API_KEY` and `ASSEMBLYAI_API_KEY`. A tray pick switches a session that is playing: the radio goes on, and the new provider starts at the last final word. **The PC's sound** (`Content-Type: audio/pcm`). The body is raw s16le mono 16 kHz, uploaded for as long as the captions are on while the answer is read; the answer has only type 2 frames, with `{"t":"interim","to","words":[…]}` besides: all that is said after the last final word, as heard so far, replaced by the next. After 20 s of silence, or 5 s with no upload at all, the recognizer is hung up (nothing is billed) until there is sound again. Deepgram gets `mip_opt_out=true`. |
 | `POST /api/memoir/check` | Cairn; comart (desktop app) | Proofreads an entry (`{"content": …}`, max 12000 UTF-16 code units). Optional `"context": [{"question", "answer"}, …]`: the conversation the entry is the latest message of, oldest first, read for meaning and never checked (comart's Ask card; the newest turns within 24000 UTF-16 code units are kept). Plain JSON. |
 
 The Memoir route does not stream: the client renders the finished result, so
@@ -433,7 +433,7 @@ appears when `/api/transcribe/stream`, `/api/live`, `/api/explain`, `/api/ask` o
 `/api/memoir/check` has at least two entries:
 
 - **Transcribe with** — AssemblyAI Universal-3.6 Pro and Deepgram Nova-3.
-- **Live radio captions with** — Deepgram Nova-3 and AssemblyAI 3.7
+- **Live captions with** — Deepgram Nova-3 and AssemblyAI 3.7
   Realtime-Agent, on the same two keys. Its pick is its own.
 - **Explain with** — Claude Platform Opus 5.5 (thinking medium) and
   OpenRouter GPT-6.2 Sol (fast, thinking low).
@@ -516,6 +516,7 @@ answer 415 otherwise:
 
 - `application/json` on `/api/explain`, `/api/ask`, `/api/screenshot`,
   `/api/screenshot/release`, `/api/memoir/check` and `/api/live`;
+- `audio/pcm` on `/api/live` too, for the PC's sound;
 - `audio/*` (or `video/*`) on `/api/transcribe/stream`.
 
 A web page can send a cross-site POST without a CORS preflight only as
@@ -535,6 +536,8 @@ Request limits:
   `Invalid JSON.`), plus the character caps in the route table.
 - `/api/transcribe/stream`: 25 MiB streamed audio (413 `recording too long`).
   A 60 s MediaRecorder clip is well under 1 MiB; a two-minute clip is roughly 2 MiB.
+- `/api/live`: 1 KiB JSON body for a station. The PC's sound has no limit: 32 KB
+  a second for as long as the captions are on.
 
 **Still not protected:**
 
@@ -561,7 +564,7 @@ Request limits:
 | `/api/memoir/check` | OpenRouter, if `MEMOIR_OPENROUTER_API_KEY` is set | `openai/gpt-6.1-terra` (OpenAI flex tier, standard tier as fallback) | effort `low` |
 | `/api/transcribe/stream` | AssemblyAI, if `ASSEMBLYAI_API_KEY` is set | `universal-3-6-pro` (`/v1/transcribe/live`; WebM decoded to PCM by `ffmpeg`) | — |
 | `/api/transcribe/stream` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (`wss://api.deepgram.com/v1/listen`; monolingual `language=en`) | — |
-| `/api/live` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (as above, `endpointing=10`, final results only) | — |
+| `/api/live` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (as above, `endpointing=10`; interim results too for the PC's sound) | — |
 | `/api/live` | AssemblyAI, if `ASSEMBLYAI_API_KEY` is set | `assemblyai-stt-3-7-realtime-agent` (`wss://streaming.assemblyai.com/v3/ws`, manual turns; billed by the time the session is open, so it is always ended with `Terminate`) | — |
 
 Each explain key adds one choice, so the explain tray section appears when
