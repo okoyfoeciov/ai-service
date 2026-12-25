@@ -115,32 +115,25 @@ func (s *Server) LiveProviders() []string {
 
 // LiveProvider returns the recognizer /api/live is using now.
 func (s *Server) LiveProvider() string {
-	if v, ok := s.liveProvider.Load().(string); ok && v != "" {
-		return v
-	}
-	return s.cfg.LiveProvider // a Server built by hand in a test
+	return currentProvider(&s.liveProvider, s.cfg.LiveProvider)
 }
 
-// SetLiveProvider switches /api/live to provider, the sessions already
-// playing included: the radio goes on and the new recognizer starts at the
-// last settled word. It reports false for a provider that is not configured.
+// SetLiveProvider switches /api/live to provider (see pickProvider), the
+// sessions already playing included: the radio goes on and the new recognizer
+// starts at the last settled word.
 func (s *Server) SetLiveProvider(provider string) bool {
-	for _, enabled := range s.liveProviders {
-		if provider != enabled {
-			continue
-		}
-		s.liveProvider.Store(provider)
-		s.liveMu.Lock()
-		defer s.liveMu.Unlock()
-		for out := range s.liveOpen {
-			select {
-			case out.repick <- struct{}{}:
-			default:
-			}
-		}
-		return true
+	if !pickProvider(&s.liveProvider, s.liveProviders, provider) {
+		return false
 	}
-	return false
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	for out := range s.liveOpen {
+		select {
+		case out.repick <- struct{}{}:
+		default:
+		}
+	}
+	return true
 }
 
 // EndLive ends every live session. A radio never ends by itself, so without
@@ -184,6 +177,9 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	}
 	source, station := "pc", ""
 	control := http.NewResponseController(w)
+	// What is left of an upload, or an expired deadline, must not meet the next
+	// request.
+	w.Header().Set("Connection", "close")
 	if pc {
 		// Read the upload while the answer is being written, a refusal too:
 		// without it Go throws the upload away first.
@@ -191,9 +187,6 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
-		// What is left of an upload, or its read deadline, must not meet the
-		// next request.
-		w.Header().Set("Connection", "close")
 	} else {
 		var req struct {
 			Station string `json:"station"`
@@ -221,10 +214,12 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	if pc {
-		// A read waiting for sound does not end with ctx.
-		defer context.AfterFunc(ctx, func() { control.SetReadDeadline(time.Now()) })()
-	}
+	// Neither a read waiting for sound nor a write to a client that has stopped
+	// reading ends with ctx.
+	defer context.AfterFunc(ctx, func() {
+		control.SetReadDeadline(time.Now())
+		control.SetWriteDeadline(time.Now())
+	})()
 	out := &liveOut{ch: make(chan liveFrame, liveQueue), cancel: cancel, repick: make(chan struct{}, 1)}
 	if !s.openLive(out) {
 		jsonError(w, "shutting down", http.StatusInternalServerError)

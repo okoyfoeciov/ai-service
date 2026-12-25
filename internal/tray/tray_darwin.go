@@ -3,11 +3,18 @@
 package tray
 
 import (
+	_ "embed"
 	"log"
 	"sync"
 
 	"fyne.io/systray"
 )
+
+// iconTemplate is the menu bar's icon: macOS recolours a template image to suit
+// the bar.
+//
+//go:embed icon-template.png
+var iconTemplate []byte
 
 // Run shows the tray icon and blocks in the platform's GUI event loop until
 // Quit is called. Call it from the main goroutine: macOS runs the Cocoa loop

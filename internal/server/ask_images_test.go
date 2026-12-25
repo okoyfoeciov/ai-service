@@ -143,10 +143,6 @@ type fakeToolStreamer struct {
 	text  string
 }
 
-func (f *fakeToolStreamer) Stream(ctx context.Context, prompt string, onText func(string)) llm.Result {
-	return llm.Result{OK: true}
-}
-
 func (f *fakeToolStreamer) StreamWithTools(ctx context.Context, prompt string, images []llm.Image, tools []llm.ToolDef, exec llm.ToolExecutor, onText func(string), onSearch func(bool)) llm.Result {
 	f.tools = tools
 	f.exec = exec
@@ -173,7 +169,7 @@ func TestHandleAskOffersImageToolsAndStreamsTheGallery(t *testing.T) {
 	s.images = brave.New("k", braveSrv.Client())
 	s.images.BaseURL = braveSrv.URL
 	fake := &fakeToolStreamer{text: "Here is the map."}
-	s.askLLMs = map[string]llm.Streamer{"fake": fake}
+	s.askLLMs = map[string]llm.ToolStreamer{"fake": fake}
 
 	rec := postJSON(t, s, "/api/ask", map[string]any{"question": "show me the map of Uruguay"})
 	if rec.Code != http.StatusOK {

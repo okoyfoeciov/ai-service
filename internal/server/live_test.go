@@ -9,6 +9,7 @@ import (
 	"hash/maphash"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -273,6 +274,168 @@ func testLive(t *testing.T, closing bool) {
 		t.Errorf("log: %s", out)
 	}
 }
+
+// playStation plays mp3 on the first connection and calls then after it; every
+// later connection is refused.
+func playStation(t *testing.T, mp3 []byte, then func(w http.ResponseWriter, r *http.Request)) {
+	t.Helper()
+	var n atomic.Int32
+	station := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) > 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Write(mp3)
+		w.(http.Flusher).Flush()
+		then(w, r)
+	}))
+	t.Cleanup(station.Close)
+	old := liveStations["npr"]
+	liveStations["npr"] = station.URL
+	t.Cleanup(func() { liveStations["npr"] = old })
+}
+
+// A station that is away is not a recognizer that is gone. Deepgram never
+// answers a KeepAlive, so taking them must be enough to stay connected.
+func TestLiveKeepsDeepgramThroughAStationOutage(t *testing.T) {
+	oldDead, oldKeep := liveDead, liveKeepAlive
+	liveDead, liveKeepAlive = time.Second, 50*time.Millisecond
+	t.Cleanup(func() { liveDead, liveKeepAlive = oldDead, oldKeep })
+	playStation(t, testMP3(t, 10), func(http.ResponseWriter, *http.Request) {})
+	var calls, keepAlives atomic.Int32
+	s := deepgramThat(t, func(conn *websocket.Conn, r *http.Request) {
+		calls.Add(1)
+		for {
+			typ, _, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if typ == websocket.MessageText {
+				keepAlives.Add(1)
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second) // several times liveDead
+	defer cancel()
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, liveRequest(ctx, `{"station":"npr"}`))
+	if calls.Load() != 1 || keepAlives.Load() < 10 || strings.Contains(rec.Body.String(), `"t":"stt"`) {
+		t.Errorf("%d Deepgram connections, %d KeepAlives, told it was lost: %t",
+			calls.Load(), keepAlives.Load(), strings.Contains(rec.Body.String(), `"t":"stt"`))
+	}
+}
+
+// A line that died while the station was away takes KeepAlives like a live one.
+// Once there is sound again, Deepgram's silence gives it away.
+func TestLiveLeavesADeadDeepgramWhenTheSoundIsBack(t *testing.T) {
+	oldKeep, oldAnswer := liveKeepAlive, liveAnswer
+	// liveAnswer is the shorter: a KeepAlive after the burst below puts it off.
+	liveKeepAlive, liveAnswer = 100*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { liveKeepAlive, liveAnswer = oldKeep, oldAnswer })
+	frames := mp3Frames(testMP3(t, 20))
+	var n atomic.Int32
+	station := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch n.Add(1) {
+		case 1:
+			w.Write(bytes.Join(frames[:400], nil))
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.Write(bytes.Join(frames[450:], nil))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(station.Close)
+	old := liveStations["npr"]
+	liveStations["npr"] = station.URL
+	t.Cleanup(func() { liveStations["npr"] = old })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	s := deepgramThat(t, func(conn *websocket.Conn, r *http.Request) {
+		if calls.Add(1) == 2 {
+			cancel()
+			return
+		}
+		for { // takes everything, answers nothing
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	})
+	s.ServeHTTP(httptest.NewRecorder(), liveRequest(ctx, `{"station":"npr"}`))
+	if calls.Load() != 2 {
+		t.Errorf("%d Deepgram connections, want a second one", calls.Load())
+	}
+}
+
+// A client that has stopped reading must not hold up a shutdown: its session
+// is over when EndLive says so, in the middle of a write. 15 s of sound is less
+// than the queue holds, or the full queue would end the session first.
+func TestEndLiveEndsASessionNobodyReads(t *testing.T) {
+	playStation(t, testMP3(t, 15), func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	s := deepgramThat(t, func(conn *websocket.Conn, r *http.Request) {
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	})
+	served := make(chan struct{})
+	var written atomic.Int64
+	front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(served)
+		r.Host = "127.0.0.1:8770"
+		s.ServeHTTP(countedWriter{w, &written}, r)
+	}))
+	// A small socket buffer, so that so little sound fills it.
+	front.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		c.(*net.TCPConn).SetWriteBuffer(4096)
+		return ctx
+	}
+	front.Start()
+	defer front.Close()
+	res, err := http.Post(front.URL+"/api/live", "application/json", strings.NewReader(`{"station":"npr"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	// Blocked in a write once the socket's buffers are full: nothing more goes.
+	for last, still := int64(-1), 0; still < 10; time.Sleep(50 * time.Millisecond) {
+		if now := written.Load(); now == last && now > 0 {
+			still++
+		} else {
+			last, still = now, 0
+		}
+	}
+	select {
+	case <-served:
+		t.Fatal("over before EndLive")
+	default:
+	}
+	s.EndLive()
+	select {
+	case <-served:
+	case <-time.After(3 * time.Second):
+		t.Fatal("still running after EndLive")
+	}
+}
+
+// countedWriter counts what the handler has written. Unwrap keeps the
+// deadlines reachable (http.ResponseController).
+type countedWriter struct {
+	http.ResponseWriter
+	n *atomic.Int64
+}
+
+func (w countedWriter) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	w.n.Add(int64(n))
+	return n, err
+}
+func (w countedWriter) Flush()                      { w.ResponseWriter.(http.Flusher).Flush() }
+func (w countedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type syncBuffer struct {
 	mu sync.Mutex

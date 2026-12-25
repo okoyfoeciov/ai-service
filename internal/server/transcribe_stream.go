@@ -42,8 +42,8 @@ const (
 
 var errStreamTooLarge = errors.New("stream too large")
 
-// statusWriter records the status a streamed transcription answers with, so the
-// request log names the provider and result without touching response bodies.
+// statusWriter records the status a handler answers with, for its request log
+// line.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -125,7 +125,7 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 }
 
 // cappedReader records whether a streamed body exceeded its limit. The caller
-// is another goroutine (ffmpeg for the AssemblyAI path), so the flag is atomic.
+// is another goroutine (exec's copy into ffmpeg), so the flag is atomic.
 type cappedReader struct {
 	r        io.Reader
 	max      int64
@@ -145,7 +145,7 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 
 // handleTranscribeStream reads one recording as it arrives and pipes it through
 // ffmpeg into the selected provider's live request. The HTTP body ending is the
-// stop signal, so the client can use a plain streaming fetch with no extra
+// stop signal, so the client needs only one chunked POST and no extra
 // protocol. Every transcribe provider must implement a live path; there is no
 // batch fallback.
 func (s *Server) handleTranscribeStream(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +192,7 @@ func (s *Server) handleTranscribeStream(w http.ResponseWriter, r *http.Request) 
 // alignment once cost about 0.1 s of post-stop wait on one 8 s clip
 // (b63fe17); on Universal-3.6 Pro the log shows no measurable difference
 // (README). No query, or any other value (FALSE, off, no, " 0"), keeps them
-// on, so comart's microphone, which sends no query, keeps the timings
+// on, so comart, which sends no timestamps query, keeps the timings
 // its clip trim needs. Deepgram ignores it: its answer never has
 // first_word_ms or last_word_ms.
 func wantTimestamps(r *http.Request) bool {
@@ -204,13 +204,13 @@ func wantTimestamps(r *http.Request) bool {
 }
 
 // wantWords reports whether the caller wants every word with its timing, not
-// only first_word_ms and last_word_ms (2026-12-13). comart asks for it on a
-// headphones take only: its listening card loops one word, or a phrase, of the
-// clip it plays, and AssemblyAI already times every word for the clip trim,
-// so this costs no second transcription and no extra request. Only the exact
-// value ?words=1 turns it on; no query or any other value (0, true, " 1", 01,
-// Words=1) leaves the answer byte for byte as it was, so comart's microphone
-// takes and every other caller see no change. Asking for the words
+// only first_word_ms and last_word_ms (2026-12-13). comart asks for it on every
+// take (its headphones takes since then, its microphone takes since
+// 2026-12-22): its cards loop one word, or a phrase, of the clip they play. AssemblyAI
+// already times every word for the clip trim, so this costs no second
+// transcription and no extra request. Only the exact value ?words=1 turns it on;
+// no query or any other value (0, true, " 1", 01, Words=1) leaves the answer
+// byte for byte as it was. Asking for the words
 // asks AssemblyAI for timestamps even when the same request says
 // timestamps=0, because the list is nothing but timings. Deepgram times every
 // word in its final Results whatever is asked, so there the words cost
@@ -274,16 +274,7 @@ func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *
 			return
 		}
 
-		cmd := exec.CommandContext(ctx, "ffmpeg",
-			"-hide_banner", "-loglevel", "error",
-			"-i", "pipe:0",
-			"-vn", "-ac", fmt.Sprint(streamChannels), "-ar", fmt.Sprint(streamSampleRate),
-			"-f", "s16le", "-c:a", "pcm_s16le", "pipe:1",
-		)
-		cmd.Stdin = body
-		cmd.Stdout = &countingWriter{w: part, m: metrics}
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
+		cmd, stderr := pcmDecoder(ctx, body, &countingWriter{w: part, m: metrics})
 		if e := cmd.Run(); e != nil {
 			metrics.markAudioDone()
 			err = fmt.Errorf("ffmpeg: %v: %s", e, strings.TrimSpace(stderr.String()))
@@ -304,7 +295,7 @@ func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *
 	req.Header.Set("X-AAI-Model", assemblyAIModel)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 
-	res, doErr := s.shortClient().Do(req)
+	res, doErr := s.httpShort.Do(req)
 	if doErr != nil {
 		_ = pr.CloseWithError(doErr)
 	}
@@ -314,15 +305,20 @@ func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *
 		jsonError(w, "recording too long", http.StatusRequestEntityTooLarge)
 		return
 	}
+	// The upload failed by itself (ffmpeg could not decode it), and the request
+	// with it. When the request fails first, the pipe hands doErr back instead.
+	if doErr != nil && streamErr != doErr && errors.Is(doErr, streamErr) {
+		jsonErrorDetail(w, "could not stream the recording to AssemblyAI", http.StatusBadGateway, stderrTail(streamErr))
+		return
+	}
 	if doErr != nil {
 		jsonErrorDetail(w, "could not reach AssemblyAI", http.StatusBadGateway, doErr.Error())
 		return
 	}
-	raw := drainBody(res)
-	if streamErr != nil {
-		jsonErrorDetail(w, "could not stream the recording to AssemblyAI", http.StatusBadGateway, stderrTail(streamErr))
-		return
-	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	// Before streamErr: AssemblyAI may refuse a take while it is still being
+	// sent, which ends the upload too, and its status is the reason.
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error":            fmt.Sprintf("assemblyai returned %d", res.StatusCode),
@@ -330,6 +326,10 @@ func (s *Server) streamAssemblyAI(w http.ResponseWriter, r *http.Request, body *
 			"retryAfter":       headerOrNil(res.Header, "Retry-After"),
 			"detail":           string(raw),
 		})
+		return
+	}
+	if streamErr != nil {
+		jsonErrorDetail(w, "could not stream the recording to AssemblyAI", http.StatusBadGateway, stderrTail(streamErr))
 		return
 	}
 
@@ -364,4 +364,17 @@ func stderrTail(err error) string {
 		return s[:max] + "…"
 	}
 	return s
+}
+
+// pcmDecoder is ffmpeg turning a recording into the PCM both providers take.
+func pcmDecoder(ctx context.Context, body io.Reader, out io.Writer) (*exec.Cmd, *bytes.Buffer) {
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-i", "pipe:0",
+		"-vn", "-ac", fmt.Sprint(streamChannels), "-ar", fmt.Sprint(streamSampleRate),
+		"-f", "s16le", "-c:a", "pcm_s16le", "pipe:1",
+	)
+	stderr := &bytes.Buffer{}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = body, out, stderr
+	return cmd, stderr
 }

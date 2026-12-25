@@ -1,16 +1,14 @@
 // Package llm streams a model's answer, calling onText for every fragment as it
-// arrives. ai-service can run Clients over OpenAI-compatible /chat/completions
-// endpoints: OpenRouter for /api/explain (GPT-6.2 Sol) and
-// /api/ask (GPT-6.2 Sol). Any
-// route can instead run on Claude, which has its own type (see claude.go)
-// because the Messages API streams differently. Ask's OpenRouter choice uses
-// OpenRouter's Responses API instead (see responses.go), whose stream reports
-// server-side searches as they run.
+// arrives. It has three clients. Client runs OpenRouter's chat completions, for
+// /api/explain (GPT-6.2 Sol) and /api/memoir/check (GPT-6.1 Terra). Responses
+// (responses.go) runs OpenRouter's Responses API, for /api/ask, because only
+// that stream reports server-side searches as they run. Claude (claude.go) runs
+// the Messages API, for any route.
 //
-// Both chat-completions providers speak the same streaming shape: SSE `data:`
-// lines holding chunk objects, `: comment` keep-alives, and `data: [DONE]` at
-// the end. They differ only in the request fields that set the token budget and
-// reasoning, so those arrive as Config.Params rather than being hard-coded here.
+// Chat completions arrive as SSE `data:` lines holding chunk objects,
+// `: comment` keep-alives, and `data: [DONE]` at the end. The request fields
+// that differ between routes (the token budget, reasoning and provider routing)
+// come in as Config.Params rather than being hard-coded here.
 package llm
 
 import (
@@ -30,20 +28,13 @@ import (
 // Config says where one Client sends its requests.
 type Config struct {
 	Provider string // name for logs and error messages ("OpenRouter")
-	URL      string // the provider's chat completions endpoint
+	URL      string // the endpoint: chat completions, or Responses for NewResponses
 	APIKey   string
 	Model    string
 	// Params are extra request fields: the provider's own names for the token
 	// budget and the reasoning settings (see server.New). They must not set
 	// model, messages or stream.
 	Params map[string]any
-	// CachePrefix makes StreamParts send the static part of a prompt as its
-	// own text block marked cache_control "ephemeral", so the provider keeps
-	// it for the next request. Sol reuses the shared prefix only when it is
-	// marked like this (measured on GPT-6.1 Sol). Leave it off for a provider
-	// that caches a shared prefix by itself: StreamParts then
-	// sends one text.
-	CachePrefix bool
 }
 
 // Result is how a completion ended. Code is a short machine tag
@@ -63,8 +54,8 @@ func (r Result) UserMessage() string {
 	return "Provider error (" + r.Code + ")."
 }
 
-// Streamer is what a handler needs from a model client: Client and Claude both
-// satisfy it.
+// Streamer is what /api/explain and /api/memoir/check need from a model client:
+// Client and Claude both satisfy it.
 type Streamer interface {
 	Stream(ctx context.Context, prompt string, onText func(string)) Result
 }
@@ -75,20 +66,6 @@ type Streamer interface {
 // the static part for prompt caching.
 type PartsStreamer interface {
 	StreamParts(ctx context.Context, static, dynamic string, onText func(string)) Result
-}
-
-// SearchStreamer is a Streamer that can report a server-side web tool to the
-// handler. onSearch(true) means a search or fetch started; onSearch(false)
-// means its results arrived and the model is working on the answer. The
-// callback is optional: a text-only client that does not implement this simply
-// never sends the web status.
-type SearchStreamer interface {
-	StreamWithSearch(ctx context.Context, prompt string, onText func(string), onSearch func(bool)) Result
-}
-
-// SearchImageStreamer is SearchStreamer for a prompt that carries images.
-type SearchImageStreamer interface {
-	StreamImagesWithSearch(ctx context.Context, prompt string, images []Image, onText func(string), onSearch func(bool)) Result
 }
 
 type Client struct {
@@ -113,38 +90,14 @@ const maxRetryAfter = 5 * time.Second
 // Stream sends prompt as one user message and calls onText for each fragment
 // of the answer. Reasoning fragments are dropped: callers want the answer only.
 func (c *Client) Stream(ctx context.Context, prompt string, onText func(string)) Result {
-	return c.StreamImages(ctx, prompt, nil, onText)
-}
-
-// StreamImages is Stream with images attached to the same user message. The
-// images keep their slice order, which is the order the reader captured them;
-// the prompt says how to read that order. It is a content array only when
-// there are images, so every text-only request keeps the old wire shape.
-func (c *Client) StreamImages(ctx context.Context, prompt string, images []Image, onText func(string)) Result {
-	if len(images) == 0 {
-		return c.streamMessages(ctx, []map[string]string{{"role": "user", "content": prompt}}, onText)
-	}
-	parts := make([]map[string]any, 0, len(images)+1)
-	parts = append(parts, map[string]any{"type": "text", "text": prompt})
-	for _, img := range images {
-		parts = append(parts, map[string]any{
-			"type": "image_url",
-			"image_url": map[string]any{
-				"url": "data:" + img.MediaType + ";base64," + img.Data,
-			},
-		})
-	}
-	return c.streamMessages(ctx, []map[string]any{{"role": "user", "content": parts}}, onText)
+	return c.streamMessages(ctx, []map[string]string{{"role": "user", "content": prompt}}, onText)
 }
 
 // StreamParts is Stream for a prompt split into a static and a dynamic part.
-// With CachePrefix on, the user message carries two text blocks and the
-// static one is marked for caching; otherwise the two parts go as one text,
-// exactly like Stream(static + dynamic).
+// The user message carries two text blocks, and the static one is marked
+// cache_control "ephemeral", so the provider keeps it for the next request. Sol
+// reuses the shared prefix only when it is marked (measured on GPT-6.1 Sol).
 func (c *Client) StreamParts(ctx context.Context, static, dynamic string, onText func(string)) Result {
-	if !c.cfg.CachePrefix || static == "" {
-		return c.Stream(ctx, static+dynamic, onText)
-	}
 	content := []map[string]any{
 		{"type": "text", "text": static, "cache_control": map[string]any{"type": "ephemeral"}},
 		{"type": "text", "text": dynamic},
@@ -153,7 +106,7 @@ func (c *Client) StreamParts(ctx context.Context, static, dynamic string, onText
 }
 
 // streamMessages sends one streaming chat request with these messages and
-// reads the answer, retrying a busy or broken upstream before any text came.
+// reads the answer.
 func (c *Client) streamMessages(ctx context.Context, messages any, onText func(string)) Result {
 	body := map[string]any{}
 	for k, v := range c.cfg.Params {
@@ -167,33 +120,12 @@ func (c *Client) streamMessages(ctx context.Context, messages any, onText func(s
 		return Result{Code: "encode", Message: err.Error()}
 	}
 
-	for attempt := 0; ; attempt++ {
-		res, err := c.send(ctx, payload)
-		if err != nil {
-			if ctx.Err() != nil {
-				return Result{Code: "cancelled"}
-			}
-			return Result{Code: "network", Message: c.cfg.Provider + " is unreachable (" + err.Error() + ")."}
-		}
-		if res.StatusCode == http.StatusOK {
-			defer res.Body.Close()
-			return c.read(ctx, res.Body, onText)
-		}
-		raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-		res.Body.Close()
-		if wait, retry := retryPlan(res.StatusCode, res.Header, attempt); retry {
-			log.Printf("llm[%s]: HTTP %d, retrying: %s", c.cfg.Provider, res.StatusCode, truncate(string(raw), 200))
-			if !sleep(ctx, wait) {
-				return Result{Code: "cancelled"}
-			}
-			continue
-		}
-		log.Printf("llm[%s]: HTTP %d: %s", c.cfg.Provider, res.StatusCode, truncate(string(raw), 300))
-		return Result{
-			Code:    httpCode(res.StatusCode),
-			Message: httpMessage(c.cfg.Provider, res.StatusCode, raw),
-		}
+	res, failure := c.postStream(ctx, payload)
+	if res == nil {
+		return failure
 	}
+	defer res.Body.Close()
+	return c.read(ctx, res.Body, onText)
 }
 
 // retryPlan says whether a request that failed with status should be tried
@@ -241,19 +173,41 @@ func (c *Client) send(ctx context.Context, payload []byte) (*http.Response, erro
 	return c.http.Do(req)
 }
 
+// postStream sends one payload, retrying a busy or broken upstream before any
+// stream text arrives. On failure the response is nil and the Result says why.
+func (c *Client) postStream(ctx context.Context, payload []byte) (*http.Response, Result) {
+	for attempt := 0; ; attempt++ {
+		res, err := c.send(ctx, payload)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, Result{Code: "cancelled"}
+			}
+			return nil, Result{Code: "network", Message: c.cfg.Provider + " is unreachable (" + err.Error() + ")."}
+		}
+		if res.StatusCode == http.StatusOK {
+			return res, Result{}
+		}
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		_ = res.Body.Close()
+		if wait, retry := retryPlan(res.StatusCode, res.Header, attempt); retry {
+			log.Printf("llm[%s]: HTTP %d, retrying: %s", c.cfg.Provider, res.StatusCode, truncate(string(raw), 200))
+			if !sleep(ctx, wait) {
+				return nil, Result{Code: "cancelled"}
+			}
+			continue
+		}
+		log.Printf("llm[%s]: HTTP %d: %s", c.cfg.Provider, res.StatusCode, truncate(string(raw), 300))
+		return nil, Result{
+			Code:    httpCode(res.StatusCode),
+			Message: httpMessage(c.cfg.Provider, res.StatusCode, raw),
+		}
+	}
+}
+
 type chunk struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
-				Index    int    `json:"index"`
-				ID       string `json:"id"`
-				Type     string `json:"type"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
+			Content string `json:"content"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -357,6 +311,10 @@ func (c *Client) read(ctx context.Context, body io.Reader, onText func(string)) 
 	}
 	if finish == "error" {
 		return Result{Code: "upstream", Message: c.cfg.Provider + " stopped with an error. Try again."}
+	}
+	if finish == "content_filter" {
+		log.Printf("llm[%s]: stopped by the content filter after %d chars", c.cfg.Provider, textChars)
+		return Result{Code: "upstream", Message: c.cfg.Provider + " stopped early (content_filter). Try again."}
 	}
 	if textChars == 0 {
 		log.Printf("llm[%s]: empty answer (finish %q)", c.cfg.Provider, finish)

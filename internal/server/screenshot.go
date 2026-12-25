@@ -18,9 +18,9 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
-// Screenshot lifetime and bounds. The explicit release from the extension is
-// the normal path; the TTL is the backstop for a closed tab, a crashed frame
-// or an extension reload, and the caps stop a runaway from filling memory.
+// Screenshot lifetime and bounds. The client's explicit release is the normal
+// path; the TTL is the backstop for an app that crashed or was closed, and the
+// caps stop a runaway from filling memory.
 const (
 	screenshotTTL        = 2 * time.Hour
 	screenshotMaxBytes   = 128 << 20
@@ -41,8 +41,7 @@ var (
 
 // handleScreenshot asks the desktop for one interactive region capture, stores
 // the image under an id, and returns only the id and a small preview. The
-// extension never receives the full bytes, so /api/ask stays a small JSON
-// request and the image cannot leak through message passing.
+// client never receives the full bytes, so /api/ask stays a small JSON request.
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w}
@@ -88,8 +87,11 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errScreenshotUnsupported):
 			outcome = "unsupported"
 			jsonError(w, err.Error(), http.StatusNotImplemented)
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		case r.Context().Err() != nil:
 			outcome = "client_gone"
+		case errors.Is(err, context.DeadlineExceeded):
+			outcome = "timeout"
+			jsonError(w, "The screenshot timed out.", http.StatusGatewayTimeout)
 		default:
 			outcome = "error"
 			log.Printf("screenshot: %v", err)
@@ -110,11 +112,6 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Context().Err() != nil {
 		outcome = "client_gone"
-		return
-	}
-	if s.shots == nil {
-		outcome = "no_store"
-		jsonError(w, "Screenshot storage is unavailable.", http.StatusInternalServerError)
 		return
 	}
 	id, err := s.shots.put(full, mediaType)
@@ -139,29 +136,20 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleScreenshotRelease deletes the images the extension no longer needs.
+// handleScreenshotRelease deletes the images the client no longer needs.
 // It is called when a non-Ask Stop discards a take and when the Ask card (the
 // parent of every round) is dismissed with all its rounds.
 func (s *Server) handleScreenshotRelease(w http.ResponseWriter, r *http.Request) {
 	if !requireType(w, r, "application/json", isJSON) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
 	var body struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			jsonError(w, "Request too large.", http.StatusRequestEntityTooLarge)
-			return
-		}
-		jsonError(w, "Invalid JSON.", http.StatusBadRequest)
+	if decodeJSON(w, r, &body) != "" {
 		return
 	}
-	if s.shots != nil {
-		s.shots.release(body.IDs)
-	}
+	s.shots.release(body.IDs)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

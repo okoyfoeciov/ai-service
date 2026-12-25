@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -159,5 +160,20 @@ func TestSearchDecompressesGzip(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Title != "Map" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// A search that ends because the reader left is not a Brave timeout.
+func TestSearchCancelledIsNotATimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c := New("k", srv.Client())
+	c.BaseURL = srv.URL
+	if _, err := c.Search(ctx, "map"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
 	}
 }

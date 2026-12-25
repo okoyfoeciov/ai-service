@@ -1,15 +1,17 @@
 # ai-service
 
 A small localhost **LLM backend**: one static Go binary on `127.0.0.1:8770`,
-speaking JSON and SSE. It has three clients:
+speaking JSON and SSE (and binary frames on `/api/live`). It has three clients:
 
 - the **comart Chrome extension** (`~/comart/chrome`): word
   explanations and pronunciations (its microphone was removed on 2026-11-21);
-- **comart's desktop app** (`~/comart`, the transcript card): mic
-  transcription through `POST /api/transcribe/stream`, streamed by its
-  Electron main process, and the card's writing check, Ask and screenshots;
-- **Cairn's Memoir tab** (`~/cairn`, `src/memoir.ts`): proofreading of
-  journal entries.
+- **comart's desktop app** (`~/comart`): mic transcription through
+  `POST /api/transcribe/stream` and live captions through `POST /api/live`, both
+  streamed by its Electron main process, and its transcript card's
+  explanations, pronunciations, writing check, Ask and screenshots;
+- **Cairn** (`~/cairn`): proofreading of journal entries in its Memoir tab
+  (`src/memoir.ts`), and explanations and pronunciations in its EPUB reader
+  (`src/explain-thread.ts`).
 
 **There is no UI here.** All three clients carry their own UI. `GET /`
 answers one line of plain text and nothing else. Do not add a template, a
@@ -17,11 +19,11 @@ static directory or an `embed` back: a served copy of a client would have to be
 kept in step with the real one by hand.
 
 The comart API is deliberately stable: no CORS, no auth, and only the routes
-the clients actually call. `/api/ask` is the desktop app's spoken-question route, and
+the clients actually call. `/api/ask` is the desktop app's spoken-question route,
 `/api/screenshot` is its screen-capture route on Linux and macOS (the image is kept here
-under an id and released by the client); Memoir's `/api/memoir/check` is the
-other deliberate addition. Change a route only together with the client that
-calls it.
+under an id and released by the client), and `/api/live` is its live captions;
+`/api/memoir/check` was added for Cairn's Memoir tab. Change a route only
+together with the clients that call it.
 
 ## Routes
 
@@ -34,7 +36,7 @@ calls it.
 | `GET /api/credits` | comart | Always `{"low":false,"remaining":null}`. The server tracks no balance. comart calls it after each explanation. |
 | `POST /api/screenshot` | comart (desktop app) | Linux/GNOME and macOS (other platforms answer 501; macOS needs Screen Recording permission for the service in System Settings → Privacy & Security). Opens the desktop's interactive area selection (the GNOME portal, or macOS `screencapture -i -s`; one drag, captured on mouse release), stores the image in memory under an unguessable id, and returns `{"id", "thumb", "width", "height"}`. The full image never leaves the backend; the client keeps the id and a small thumbnail. The capture file is deleted as soon as it is read, including on a failed or oversized read; on macOS it lives in a private temp directory that is removed on every path, a second request while a selection is open gets 429 (not 409, which comart reads as a cancel), and ending the request kills `screencapture`. One Ask card is capped at 10 screenshots and 8 MiB of base64; images are scaled to a 1200px long edge (PNG under 512 KiB, otherwise JPEG) to keep each request within the Ask models' image limits. |
 | `POST /api/screenshot/release` | comart (desktop app) | Deletes screenshots by id: `{"ids":[…]}`. Called when a non-Ask Stop discards a take and when the Ask card (the parent of every round) closes. Idempotent; a two-hour idle TTL is the backstop. |
-| `POST /api/transcribe/stream` | comart (desktop app, its Electron main process) | The body is one recording streamed while it is made (`audio/*` or `video/*`). Sends it to the selected provider's live API: AssemblyAI `/v1/transcribe/live` or Deepgram `wss://api.deepgram.com/v1/listen`, with `ffmpeg` decoding the WebM/Opus stream to PCM. Answer: `{"text": …}`, plus `"first_word_ms"` and `"last_word_ms"` (milliseconds from the first sample) when the provider aligned the words — AssemblyAI does, and comart cuts the microphone clip's lead-in/lead-out there. Optional query `timestamps`: exactly `0` or `false` asks AssemblyAI for `"timestamps": false` and the answer is `{"text": …}` only; no query or any other value (`FALSE`, `off`, …) keeps the word timings. Optional query `words`: exactly `1` adds `"words": [{"text", "start_ms", "end_ms"}, …]`, every word in transcript order and in the same time base, from either provider (a word the provider could not align has `text` only; at most 2000; `[]` when there are none, which on AssemblyAI is a take where nothing was heard, while Deepgram answers such a take with its usual 502 `deepgram returned no transcript`), and asks AssemblyAI for timestamps even beside `timestamps=0`; comart's listening card loops a word or a phrase of the clip with it. Any other value, or none, leaves the answer byte for byte as before. Deepgram ignores `timestamps` (its answer never has `first_word_ms` or `last_word_ms`), and its request is the same with or without `words`. |
+| `POST /api/transcribe/stream` | comart (desktop app, its Electron main process) | The body is one recording streamed while it is made (`audio/*` or `video/*`). Sends it to the selected provider's live API: AssemblyAI `/v1/transcribe/live` or Deepgram `wss://api.deepgram.com/v1/listen`, with `ffmpeg` decoding the WebM/Opus stream to PCM. Answer: `{"text": …}`, plus `"first_word_ms"` and `"last_word_ms"` (milliseconds from the first sample) when the provider aligned the words — AssemblyAI does, and comart cuts the microphone clip's lead-in/lead-out there. Optional query `timestamps`: exactly `0` or `false` asks AssemblyAI for `"timestamps": false` and the answer is `{"text": …}` only; no query or any other value (`FALSE`, `off`, …) keeps the word timings. Optional query `words`: exactly `1` adds `"words": [{"text", "start_ms", "end_ms"}, …]`, every word in transcript order and in the same time base, from either provider (a word the provider could not align has `text` only; at most 2000; `[]` when there are none, which on AssemblyAI is a take where nothing was heard, while Deepgram answers such a take with its usual 502 `deepgram returned no transcript`), and asks AssemblyAI for timestamps even beside `timestamps=0`; comart sends it on every take: its cards loop a word or a phrase of the clip with it. Any other value, or none, leaves the answer byte for byte as before. Deepgram ignores `timestamps` (its answer never has `first_word_ms` or `last_word_ms`), and its request is the same with or without `words`. |
 | `POST /api/live` | comart (desktop app, its Electron main process) | Live captions for comart, of a radio station or of the PC's own sound. **The radio.** Body: `{"station": "npr"}` (the NPR Program Stream; the only one). Connects to the station once, decodes it once with `ffmpeg`, and answers an endless `application/octet-stream` of frames, `[1 byte type][4 bytes length, big endian][payload]`: type 1 is PCM (s16le, stereo, 48 kHz, contiguous), type 2 is JSON: `{"t":"words","to","words":[{"w","s","e"}]}` (final words from the provider the tray picked, never revised, for the sound up to `to`; times in ms from the first PCM sample), `{"t":"radio","ok":…}` and `{"t":"stt","ok":…}` (a connection lost or back). The station's burst (~6.4 s) comes at once; words start 6 s in. Both connections are remade without losing or repeating anything while they can be. **Billed per second while it is open**: closing the request ends it. 503 without `DEEPGRAM_API_KEY` and `ASSEMBLYAI_API_KEY`. A tray pick switches a session that is playing: the radio goes on, and the new provider starts at the last final word. **The PC's sound** (`Content-Type: audio/pcm`). The body is raw s16le mono 16 kHz, uploaded for as long as the captions are on while the answer is read; the answer has only type 2 frames, with `{"t":"interim","to","words":[…]}` besides: all that is said after the last final word, as heard so far, replaced by the next. After 20 s of silence, or 5 s with no upload at all, the recognizer is hung up (nothing is billed) until there is sound again. Deepgram gets `mip_opt_out=true`. |
 | `POST /api/memoir/check` | Cairn; comart (desktop app) | Proofreads an entry (`{"content": …}`, max 12000 UTF-16 code units). Optional `"context": [{"question", "answer"}, …]`: the conversation the entry is the latest message of, oldest first, read for meaning and never checked (comart's Ask card; the newest turns within 24000 UTF-16 code units are kept). Plain JSON. |
 
@@ -70,7 +72,7 @@ the build, the env file and the restart):
    "VoiceTyping Local Code Signing" as `com.ai-service.backend`, so the Screen
    Recording grant survives rebuilds (see **macOS: Screen Recording** below).
 3. Creates `ai-service.env` from `.env.example` (mode 600) if it is missing.
-   For each missing credential it asks in a hidden prompt:
+   It asks for the keys a route still needs in a hidden prompt:
    `ASSEMBLYAI_API_KEY` and/or `DEEPGRAM_API_KEY` for `/api/transcribe/stream`
    (at least one is required),
    `OPENROUTER_API_KEY` and/or `CLAUDE_API_KEY` for `/api/explain`;
@@ -94,10 +96,13 @@ the build, the env file and the restart):
    `AZURE_SPEECH_ENDPOINT` is there. It also checks that `ffmpeg` is on
    `PATH`, because both live transcription paths decode MediaRecorder WebM/MP4
    to PCM.
-   It never prints a key. Required keys are enforced here: if you cancel, enter
-   nothing for a required key, or no prompt can be shown, `install.sh` stops
-   before step 4 and does not (re)start the service. It also stops if a key
-   contains a space, quote, backslash, `$` or backtick.
+   It never prints a key. Required keys are enforced here: if you cancel a
+   prompt, enter nothing for a required key, or a required key cannot be asked
+   for (no display and no terminal), `install.sh` stops before step 4 and does
+   not (re)start the service. On Linux with no display and no terminal, an
+   optional key is skipped instead. A dialog that fails to open counts as a
+   cancel. It also stops if a key contains a space, quote, backslash, `$` or
+   backtick.
 4. Writes the service definition, lints it (`plutil -lint` or
    `systemd-analyze --user verify`) and (re)starts the service.
 5. Polls `http://127.0.0.1:8770/` for about 15 s, and, when `lsof` or `ss` is
@@ -221,8 +226,8 @@ defaults `CACHE_DB` to a path in this folder, and `exec`s
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ASSEMBLYAI_API_KEY` | (empty) | Secret. AssemblyAI key for Universal-3.6 Pro. Set this and/or `DEEPGRAM_API_KEY`; at least one is required. The streaming path sends the recording to `sync.assemblyai.com/v1/transcribe/live`, with `ffmpeg` decoding MediaRecorder WebM/MP4 to 16 kHz mono PCM. |
-| `DEEPGRAM_API_KEY` | (empty) | Secret. Deepgram key for Nova-3 live transcription. Set this and/or `ASSEMBLYAI_API_KEY`; at least one is required. The stream goes to `wss://api.deepgram.com/v1/listen`; `ffmpeg` decodes MediaRecorder WebM/MP4 to 16 kHz mono PCM. |
+| `ASSEMBLYAI_API_KEY` | (empty) | Secret. AssemblyAI key for Universal-3.6 Pro. Set this and/or `DEEPGRAM_API_KEY`; at least one is required. The streaming path sends the recording to `sync.assemblyai.com/v1/transcribe/live`, with `ffmpeg` decoding MediaRecorder WebM/MP4 to 16 kHz mono PCM. The same key also serves `/api/live` (live captions, billed while they are on). |
+| `DEEPGRAM_API_KEY` | (empty) | Secret. Deepgram key for Nova-3 live transcription. Set this and/or `ASSEMBLYAI_API_KEY`; at least one is required. The stream goes to `wss://api.deepgram.com/v1/listen`; `ffmpeg` decodes MediaRecorder WebM/MP4 to 16 kHz mono PCM. The same key also serves `/api/live` (live captions, billed while they are on). |
 | `OPENROUTER_API_KEY` | (empty) | Secret. OpenRouter key for `/api/explain`. It adds one explain choice: GPT-6.2 Sol (OpenAI fast tier). Set this and/or `CLAUDE_API_KEY`; the tray picker chooses. |
 | `CLAUDE_API_KEY` | (empty) | Secret. Claude Platform (`api.anthropic.com`) key for `/api/explain`. Set this and/or `OPENROUTER_API_KEY`; with both, the tray picker chooses. |
 | `ASK_CLAUDE_API_KEY` | (empty) | Secret. Claude Platform (`api.anthropic.com`) key for `/api/ask`. It adds the Claude search + fetch choice to the ask tray. Set this and/or `ASK_OPENROUTER_API_KEY`; any additional key adds its own choice(s). Separate from `CLAUDE_API_KEY` (that one is `/api/explain`'s), though it may hold the same key. |
@@ -234,8 +239,8 @@ defaults `CACHE_DB` to a path in this folder, and `exec`s
 | `LISTEN_ADDR` | `127.0.0.1:8770` | Keep it. The clients and the health check expect this address. |
 
 Models and thinking depth are fixed in `internal/config`, not environment
-settings: Claude uses `output_config.effort` `medium`; OpenRouter uses
-`reasoning.effort` `low` for GPT-6.2 Sol on
+settings (except `MEMOIR_MODEL` above): Claude uses `output_config.effort`
+`medium`; OpenRouter uses `reasoning.effort` `low` for GPT-6.2 Sol on
 `/api/explain`, `reasoning.effort` `medium` for GPT-6.2 Sol on `/api/ask`, and
 `reasoning.effort` `low` for GPT-6.1 Terra on `/api/memoir/check`. A Claude or
 OpenRouter Ask key creates one tray choice and always sends the provider's web
@@ -285,8 +290,9 @@ other. The list is `[]` when nothing was heard and stops at 2000 words (a
 two-minute take has about 600 at most), while `first_word_ms` and
 `last_word_ms` still come from every word. `words=1` asks AssemblyAI for
 timestamps even when the same request says `timestamps=0`. comart asks for it
-on a headphones take only: its listening card loops one word, or a phrase, of
-the clip it plays. It costs no second transcription and no extra request,
+on every take (headphones takes since 2026-12-13, microphone takes since
+2026-12-22): its cards loop one word, or a phrase, of the clip. It costs no
+second transcription and no extra request,
 because AssemblyAI already times every word for the clip trim. Deepgram
 answers it too, from the words it already sends (below).
 
@@ -365,6 +371,14 @@ outcome, item count, pronunciation lookups and duration:
 explain[claude]: model=claude-opus-5-5 status=200 outcome=ok items=3 prons=2 duration=1.24s
 ```
 
+Every `/api/ask` request logs one line too: the passages (`items`), their
+surrounding texts (`contexts`), the earlier rounds of the card (`history`) and
+the screenshots it carried:
+
+```text
+ask[claude]: model=claude-opus-5-5 status=200 outcome=ok items=1 contexts=1 history=0 screenshots=0 duration=8.01s
+```
+
 Every `/api/memoir/check` request logs the same way, with the number of
 issues it returned and, when the request carried a conversation, how many of
 its turns were sent (`context`) and how many old ones did not fit
@@ -374,6 +388,16 @@ its turns were sent (`context`) and how many old ones did not fit
 memoir[openrouter]: model=openai/gpt-6.1-terra status=200 outcome=ok issues=7 duration=6.1s
 memoir[claude]: model=claude-opus-5-5 status=200 outcome=ok issues=2 context=3 duration=5.4s
 ```
+
+Each `/api/live` session logs one line when it ends. `stt_audio` is the sound
+sent to the recognizer, not what is billed: AssemblyAI bills for as long as its
+session is open.
+
+```text
+live: source=npr provider=deepgram duration=10m52s stt_audio=649s words=1439 radio_reconnects=0 gaps=0 stt_reconnects=0 stt_switches=0
+```
+
+A screenshot logs `screenshot: status=… outcome=… duration=…`.
 
 Tray switches are logged separately as `transcribe provider: … (tray)`,
 `live provider: … (tray)`,
@@ -489,7 +513,7 @@ any client change, because comart keeps calling the same routes.
   installed and enabled on its own, not by the service's
   `install.sh`; see `contrib/gnome-shell/ai-service-tray@james.local/README.md`.
 - The tray is part of the service process, not an HTTP route. It writes only the
-  two cache rows above; no new listening socket, no extra file.
+  five cache rows above; no new listening socket, no extra file.
 
 ## Security model
 
@@ -542,7 +566,7 @@ Request limits:
 **Still not protected:**
 
 - Any program running on this machine, under any local user, can call every
-  route and spend the OpenRouter, AssemblyAI, Deepgram and Claude quota.
+  route and spend the OpenRouter, AssemblyAI, Deepgram, Claude and Brave quota.
   There is no rate limit.
 - A web page can still send blind GET requests (for example an `<img>` tag):
   no Origin header is sent, so the guard lets them through. The page cannot
@@ -564,7 +588,7 @@ Request limits:
 | `/api/memoir/check` | OpenRouter, if `MEMOIR_OPENROUTER_API_KEY` is set | `openai/gpt-6.1-terra` (OpenAI flex tier, standard tier as fallback) | effort `low` |
 | `/api/transcribe/stream` | AssemblyAI, if `ASSEMBLYAI_API_KEY` is set | `universal-3-6-pro` (`/v1/transcribe/live`; WebM decoded to PCM by `ffmpeg`) | — |
 | `/api/transcribe/stream` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (`wss://api.deepgram.com/v1/listen`; monolingual `language=en`) | — |
-| `/api/live` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (as above, `endpointing=10`; interim results too for the PC's sound) | — |
+| `/api/live` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (as above, but `endpointing=10` and `interim_results=true`; only the PC's sound shows the interim words) | — |
 | `/api/live` | AssemblyAI, if `ASSEMBLYAI_API_KEY` is set | `assemblyai-stt-3-7-realtime-agent` (`wss://streaming.assemblyai.com/v3/ws`, manual turns; billed by the time the session is open, so it is always ended with `Terminate`) | — |
 
 Each explain key adds one choice, so the explain tray section appears when
@@ -634,22 +658,24 @@ Claude accepts image blocks, and OpenRouter lists
 `openai/gpt-6.2-sol` as `text+image+file->text`. The clients therefore
 send one user message with the prompt
 text followed by the images in capture order; the prompt says how to read that
-order. A future Ask provider must implement `llm.ImageStreamer`; otherwise a
-request with screenshots reports that the model does not accept them.
+order. A future Ask provider must implement `llm.ToolStreamer`, which takes the
+images along with the prompt and the client tools.
 
 Claude is called directly on the Claude Platform with the official Go SDK, for
 whichever of the routes (explain, ask, Memoir) has a Claude key
 (`internal/llm/claude.go`), through the Messages API. The request carries the
 model, `max_tokens`, adaptive thinking (`thinking: {type: "adaptive"}`,
 requested explicitly because omitting it means no thinking on some older
-models), `output_config.effort: medium`, the prompt and the SDK's stream flag,
-and nothing else. Thinking text is dropped, never streamed. Effort is the only
+models), `output_config.effort: medium`, the prompt and the SDK's stream flag.
+Only on Ask does it also carry the screenshots, the web search and fetch tools
+and, with a Brave key, the image tools. Thinking text is dropped, never
+streamed. Effort is the only
 thinking-depth control: Opus 5.5
 rejects a separate thinking-token budget, while `max_tokens` still caps the
 answer. No refusal fallback is enabled: it would answer from another model
 after a refusal, which is the silent re-routing the explicit provider choice
-exists to prevent. A refusal reaches the client as an `error` event on explain,
-and as a 502 on Memoir. Retries,
+exists to prevent. A refusal reaches the client as an `error` event on explain
+and Ask, and as a 502 on Memoir. Retries,
 error codes and the "judge the answer at the end" rule below apply to Claude
 too; Claude's stream is complete once its stop reason has arrived.
 
@@ -658,11 +684,13 @@ How a call works:
 - The prompt goes out as one user message. Reasoning is never streamed back to
   a client: only answer text reaches it.
 - A 429 or 5xx before any text arrives is retried twice (after 1 s and 2 s,
-  or the provider's `Retry-After` if longer; one over 5 s fails at once).
-  Other HTTP errors fail at once, with the provider's message.
+  or the provider's `Retry-After` if longer; one over 5 s fails at once). Every
+  request of a tool loop has its own two retries. Other HTTP errors fail at
+  once, with the provider's message.
 - An answer is judged when the stream ends. An error inside the stream, a
   connection that breaks before `[DONE]` (Claude: before a stop reason), a stop
-  at the token limit and an empty answer are all errors, even if some text
+  at the token limit or by a content filter, and an empty answer are all
+  errors, even if some text
   already went out. A break after the final `finish_reason` is not: the answer
   is already whole. So neither the panel nor Memoir's parser takes a partial
   answer for a whole one.
@@ -742,7 +770,8 @@ internal/server     HTTP routing, the security guard, the handlers, the in-memor
                     screenshot store, its Linux/GNOME D-Bus portal and macOS screencapture
 internal/tray       the provider pickers for /api/transcribe/stream, /api/live, /api/explain, /api/ask and /api/memoir/check (macOS menu bar, Linux status area)
 internal/mw         Merriam-Webster pronunciation lookup
-internal/prompt     the explain prompt (part1.txt, part2.txt, task.txt)
+internal/brave      Brave image search, for /api/ask's image tools
+internal/prompt     the explain prompt (part1.txt, part2.txt, task.txt) and the ask prompt
 internal/memoir     Memoir prompt (check.txt) and result parsing
 internal/llm        streaming model clients: chat completions and Responses (OpenRouter) and Claude
 contrib/gnome-shell optional GNOME Shell extension that pins the tray icon at index 0

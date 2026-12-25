@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -101,22 +102,6 @@ func TestLoopbackGuardCoversPosts(t *testing.T) {
 		s.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("%s: status %d, want 403", path, rec.Code)
-		}
-	}
-}
-
-func TestUTF16Len(t *testing.T) {
-	for s, want := range map[string]int{
-		"":         0,
-		"abc":      3,
-		"’":        1, // 3 UTF-8 bytes, one UTF-16 unit
-		"é":        1,
-		"😀":        2, // outside the BMP: a surrogate pair in JS
-		"a’😀":      4,
-		"\xff\xfe": 2, // invalid UTF-8: one U+FFFD per byte
-	} {
-		if got := utf16Len(s); got != want {
-			t.Errorf("utf16Len(%q) = %d, want %d", s, got, want)
 		}
 	}
 }
@@ -282,6 +267,12 @@ func testLLM(transport http.RoundTripper) *llm.Client {
 		&http.Client{Transport: transport})
 }
 
+// testAskLLM is testLLM for /api/ask, which needs the Responses API.
+func testAskLLM(transport http.RoundTripper) *llm.Responses {
+	return llm.NewResponses(llm.Config{Provider: "Test", URL: "https://test.invalid/v1/responses", Model: "test"},
+		&http.Client{Transport: transport})
+}
+
 // explainServer builds a Server whose model client fails fast without the
 // network and whose MW client answers from cache.
 func explainServer(t *testing.T, cache mw.Cache) *Server {
@@ -383,8 +374,8 @@ func TestAskStreamsAnswerFromQuestionAndContext(t *testing.T) {
 	s := &Server{
 		cfg:          config.Config{AskProvider: config.ProviderOpenRouter},
 		askProviders: []string{config.ProviderOpenRouter},
-		askLLMs: map[string]llm.Streamer{
-			config.ProviderOpenRouter: testLLM(m),
+		askLLMs: map[string]llm.ToolStreamer{
+			config.ProviderOpenRouter: testAskLLM(m),
 		},
 	}
 	body := `{"question":"What does charge mean here?","items":[{"phrase":"charge","words":["charge"]}],"contexts":[{"phrase":"charge","text":"The officer will charge the suspect at noon."}]}`
@@ -427,8 +418,8 @@ func TestAskStreamsAnswerWithEarlierConversation(t *testing.T) {
 	s := &Server{
 		cfg:          config.Config{AskProvider: config.ProviderOpenRouter},
 		askProviders: []string{config.ProviderOpenRouter},
-		askLLMs: map[string]llm.Streamer{
-			config.ProviderOpenRouter: testLLM(m),
+		askLLMs: map[string]llm.ToolStreamer{
+			config.ProviderOpenRouter: testAskLLM(m),
 		},
 	}
 	body := `{"question":"Which one did you mean?","history":[{"question":"What are the two readings?","answer":"A narrow one and a broad one."}]}`
@@ -469,7 +460,7 @@ func TestAskOpenRouterUsesSolMediumEffortWithWebTools(t *testing.T) {
 	if streamer == nil {
 		t.Fatal("no OpenRouter ask client")
 	}
-	if res := streamer.Stream(context.Background(), "hi", nil); !res.OK {
+	if res := streamer.StreamWithTools(context.Background(), "hi", nil, nil, nil, nil, nil); !res.OK {
 		t.Fatalf("stream failed: %+v", res)
 	}
 
@@ -539,22 +530,21 @@ func TestClaudeWebToolsAreAskOnly(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		stream func(*http.Client) llm.Streamer
+		stream func(*http.Client) llm.Result
 	}{
-		{"ask", func(hc *http.Client) llm.Streamer {
+		{"ask", func(hc *http.Client) llm.Result {
 			cfg := config.Config{AskProviders: []string{config.ProviderClaude}, AskClaudeAPIKey: "k"}
-			return newAskLLMs(cfg, hc)[config.ProviderClaude]
+			return newAskLLMs(cfg, hc)[config.ProviderClaude].StreamWithTools(context.Background(), "hi", nil, nil, nil, nil, nil)
 		}},
-		{"explain", func(hc *http.Client) llm.Streamer {
+		{"explain", func(hc *http.Client) llm.Result {
 			cfg := config.Config{ExplainProviders: []string{config.ProviderClaude}, ClaudeAPIKey: "k"}
-			return newExplainLLMs(cfg, hc)[config.ProviderClaude]
+			return newExplainLLMs(cfg, hc)[config.ProviderClaude].Stream(context.Background(), "hi", nil)
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := &claudeToolCapture{body: body}
-			streamer := tc.stream(&http.Client{Transport: capture})
-			if res := streamer.Stream(context.Background(), "hi", nil); !res.OK {
+			if res := tc.stream(&http.Client{Transport: capture}); !res.OK {
 				t.Fatalf("stream failed: %+v", res)
 			}
 			raw, _ := capture.sent.Load().(string)
@@ -1194,53 +1184,9 @@ func TestTranscribeStreamAssemblyAI(t *testing.T) {
 // provider sends timings anyway. No query or any other value (other case,
 // spaces, other words) is today's behaviour, which comart relies on.
 func TestTranscribeStreamTimestampsQuery(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not on PATH")
-	}
-	oldURL := assemblyAILiveURL
-	defer func() { assemblyAILiveURL = oldURL }()
-
-	configs := make(chan string, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mr, err := r.MultipartReader()
-		if err != nil {
-			t.Errorf("MultipartReader: %v", err)
-			return
-		}
-		for {
-			p, err := mr.NextPart()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				t.Errorf("NextPart: %v", err)
-				return
-			}
-			b, _ := io.ReadAll(p)
-			if p.FormName() == "config" {
-				// Never block: a subtest that failed early must not hang the next.
-				select {
-				case configs <- string(b):
-				default:
-					t.Errorf("unread config part left over: %s", b)
-				}
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"text":"streamed transcript","words":[
-			{"text":"streamed","start":1200,"end":1500},
-			{"text":"transcript","start":1510,"end":1900}]}`))
-	}))
-	defer srv.Close()
-	assemblyAILiveURL = srv.URL
-
-	s := &Server{
-		cfg: config.Config{
-			AssemblyAIKey:      "aai-key",
-			TranscribeProvider: config.ProviderAssemblyAI,
-		},
-		httpShort: srv.Client(),
-	}
+	s, configs := fakeAssemblyAI(t, `{"text":"streamed transcript","words":[
+		{"text":"streamed","start":1200,"end":1500},
+		{"text":"transcript","start":1510,"end":1900}]}`)
 	const (
 		withTimings    = `{"sample_rate":16000,"channels":1,"timestamps":true}`
 		withoutTimings = `{"sample_rate":16000,"channels":1,"timestamps":false}`
@@ -1265,35 +1211,15 @@ func TestTranscribeStreamTimestampsQuery(t *testing.T) {
 		{"?timestamps", withTimings},
 		{"?Timestamps=0", withTimings},
 	} {
-		name := tc.query
-		if name == "" {
-			name = "no query"
-		}
-		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/transcribe/stream"+tc.query, bytes.NewReader(testWAV()))
-			req.Host = "127.0.0.1:8770"
-			req.Header.Set("Content-Type", "audio/wav")
-			rec := httptest.NewRecorder()
-			s.ServeHTTP(rec, req)
-			// Take the config before any Fatal, so none is left for the next case.
-			var gotConfig string
-			select {
-			case gotConfig = <-configs:
-			default:
-			}
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-			}
-			if gotConfig == "" {
-				t.Fatal("AssemblyAI received no config part")
-			}
+		t.Run(queryName(tc.query), func(t *testing.T) {
+			body, gotConfig := postStream(t, s, configs, tc.query)
 			if gotConfig != tc.wantConfig {
 				t.Errorf("config part %s, want %s", gotConfig, tc.wantConfig)
 			}
 
 			var out map[string]json.RawMessage
-			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-				t.Fatalf("answer %q is not JSON: %v", rec.Body.String(), err)
+			if err := json.Unmarshal([]byte(body), &out); err != nil {
+				t.Fatalf("answer %q is not JSON: %v", body, err)
 			}
 			if string(out["text"]) != `"streamed transcript"` {
 				t.Errorf("text %s, want \"streamed transcript\"", out["text"])
@@ -1302,12 +1228,12 @@ func TestTranscribeStreamTimestampsQuery(t *testing.T) {
 			last, hasLast := out["last_word_ms"]
 			if tc.wantConfig == withoutTimings {
 				if hasFirst || hasLast || len(out) != 1 {
-					t.Errorf("answer %s, want text only", rec.Body.String())
+					t.Errorf("answer %s, want text only", body)
 				}
 				return
 			}
 			if string(first) != "1200" || string(last) != "1900" || len(out) != 3 {
-				t.Errorf("answer %s, want first_word_ms 1200 and last_word_ms 1900", rec.Body.String())
+				t.Errorf("answer %s, want first_word_ms 1200 and last_word_ms 1900", body)
 			}
 		})
 	}
@@ -1333,8 +1259,8 @@ func TestAskCarriesScreenshotsInOrder(t *testing.T) {
 	s := &Server{
 		cfg:          config.Config{AskProvider: config.ProviderOpenRouter},
 		askProviders: []string{config.ProviderOpenRouter},
-		askLLMs: map[string]llm.Streamer{
-			config.ProviderOpenRouter: testLLM(m),
+		askLLMs: map[string]llm.ToolStreamer{
+			config.ProviderOpenRouter: testAskLLM(m),
 		},
 		shots: shots,
 	}
@@ -1386,8 +1312,8 @@ func TestAskReportsMissingScreenshot(t *testing.T) {
 	s := &Server{
 		cfg:          config.Config{AskProvider: config.ProviderOpenRouter},
 		askProviders: []string{config.ProviderOpenRouter},
-		askLLMs: map[string]llm.Streamer{
-			config.ProviderOpenRouter: testLLM(m),
+		askLLMs: map[string]llm.ToolStreamer{
+			config.ProviderOpenRouter: testAskLLM(m),
 		},
 		shots: shots,
 	}
@@ -1412,7 +1338,7 @@ func TestAskReportsMissingScreenshot(t *testing.T) {
 }
 
 // The client refuses the 11th capture, and the server repeats the cap because
-// a stale tab or a hand-written request can still send it. The model must not
+// a hand-written request can still send it. The model must not
 // be called with an over-limit card.
 func TestAskRefusesMoreThanTenScreenshots(t *testing.T) {
 	m := &captureModel{reply: "should not run"}
@@ -1420,8 +1346,8 @@ func TestAskRefusesMoreThanTenScreenshots(t *testing.T) {
 	s := &Server{
 		cfg:          config.Config{AskProvider: config.ProviderOpenRouter},
 		askProviders: []string{config.ProviderOpenRouter},
-		askLLMs: map[string]llm.Streamer{
-			config.ProviderOpenRouter: testLLM(m),
+		askLLMs: map[string]llm.ToolStreamer{
+			config.ProviderOpenRouter: testAskLLM(m),
 		},
 		shots: shots,
 	}
@@ -1465,56 +1391,40 @@ func TestExplainOpenRouterChoiceIsSol(t *testing.T) {
 		OpenRouterAPIKey: "or",
 		ExplainProviders: []string{config.ProviderOpenRouter},
 	}
-	for _, tc := range []struct {
-		provider, model, effort string
-		endpoints               []any
-		marked                  bool
-	}{
-		{config.ProviderOpenRouter, "openai/gpt-6.2-sol", "low", []any{"openai/fast", "openai"}, true},
-	} {
-		t.Run(tc.provider, func(t *testing.T) {
-			m := &captureModel{reply: "ok"}
-			streamer := newExplainLLMs(cfg, &http.Client{Transport: m})[tc.provider]
-			ps, ok := streamer.(llm.PartsStreamer)
-			if !ok {
-				t.Fatalf("%T cannot take a split prompt", streamer)
-			}
-			if res := ps.StreamParts(context.Background(), "RULES", "REQUEST", nil); !res.OK {
-				t.Fatalf("stream failed: %+v", res)
-			}
-			raw, _ := m.body.Load().(string)
-			var body map[string]any
-			if err := json.Unmarshal([]byte(raw), &body); err != nil {
-				t.Fatalf("request body %q: %v", raw, err)
-			}
-			if body["model"] != tc.model || body["max_tokens"] != float64(maxAnswerTokens) {
-				t.Errorf("model %v max_tokens %v", body["model"], body["max_tokens"])
-			}
-			reasoning, _ := body["reasoning"].(map[string]any)
-			if reasoning["effort"] != tc.effort || reasoning["exclude"] != true || reasoning["max_tokens"] != nil {
-				t.Errorf("reasoning %v", reasoning)
-			}
-			routing, _ := body["provider"].(map[string]any)
-			if fmt.Sprint(routing["order"]) != fmt.Sprint(tc.endpoints) || routing["allow_fallbacks"] != false {
-				t.Errorf("provider routing %v", routing)
-			}
-			msgs, _ := body["messages"].([]any)
-			msg, _ := msgs[0].(map[string]any)
-			if !tc.marked {
-				if msg["content"] != "RULESREQUEST" {
-					t.Errorf("content %#v, want one text", msg["content"])
-				}
-				return
-			}
-			content, _ := msg["content"].([]any)
-			if len(content) != 2 {
-				t.Fatalf("content %#v, want two blocks", msg["content"])
-			}
-			static, _ := content[0].(map[string]any)
-			if cc, _ := static["cache_control"].(map[string]any); static["text"] != "RULES" || cc["type"] != "ephemeral" {
-				t.Errorf("static block %v", static)
-			}
-		})
+	m := &captureModel{reply: "ok"}
+	streamer := newExplainLLMs(cfg, &http.Client{Transport: m})[config.ProviderOpenRouter]
+	ps, ok := streamer.(llm.PartsStreamer)
+	if !ok {
+		t.Fatalf("%T cannot take a split prompt", streamer)
+	}
+	if res := ps.StreamParts(context.Background(), "RULES", "REQUEST", nil); !res.OK {
+		t.Fatalf("stream failed: %+v", res)
+	}
+	raw, _ := m.body.Load().(string)
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("request body %q: %v", raw, err)
+	}
+	if body["model"] != "openai/gpt-6.2-sol" || body["max_tokens"] != float64(maxAnswerTokens) {
+		t.Errorf("model %v max_tokens %v", body["model"], body["max_tokens"])
+	}
+	reasoning, _ := body["reasoning"].(map[string]any)
+	if reasoning["effort"] != "low" || reasoning["exclude"] != true || reasoning["max_tokens"] != nil {
+		t.Errorf("reasoning %v", reasoning)
+	}
+	routing, _ := body["provider"].(map[string]any)
+	if fmt.Sprint(routing["order"]) != "[openai/fast openai]" || routing["allow_fallbacks"] != false {
+		t.Errorf("provider routing %v", routing)
+	}
+	msgs, _ := body["messages"].([]any)
+	msg, _ := msgs[0].(map[string]any)
+	content, _ := msg["content"].([]any)
+	if len(content) != 2 {
+		t.Fatalf("content %#v, want two blocks", msg["content"])
+	}
+	static, _ := content[0].(map[string]any)
+	if cc, _ := static["cache_control"].(map[string]any); static["text"] != "RULES" || cc["type"] != "ephemeral" {
+		t.Errorf("static block %v", static)
 	}
 }
 
@@ -1527,7 +1437,7 @@ func TestExplainSendsTheRulesAsACachedPrefix(t *testing.T) {
 		explainProviders: []string{config.ProviderOpenRouter},
 		explainLLMs: map[string]llm.Streamer{
 			config.ProviderOpenRouter: llm.New(llm.Config{Provider: "Test", URL: "https://test.invalid/v1/chat/completions",
-				Model: "test", CachePrefix: true}, &http.Client{Transport: m}),
+				Model: "test"}, &http.Client{Transport: m}),
 		},
 		mw: mw.New(&fakeCache{}),
 	}
@@ -1647,5 +1557,67 @@ func TestMemoirCheckSendsConversation(t *testing.T) {
 	rec = postJSON(t, s, "/api/memoir/check", map[string]any{"content": content, "context": "nope"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad context: status %d", rec.Code)
+	}
+}
+
+// switchingBody picks another provider while the request is being read.
+type switchingBody struct {
+	io.Reader
+	pick func()
+}
+
+func (b switchingBody) Read(p []byte) (int, error) {
+	b.pick()
+	return b.Reader.Read(p)
+}
+
+// A tray switch while a request is being read does not split it between two
+// providers: the one its log line names is the one that answers.
+func TestExplainKeepsItsProviderThroughATraySwitch(t *testing.T) {
+	claude, openRouter := &promptRecorder{}, &promptRecorder{}
+	s := &Server{
+		cfg:              config.Config{ExplainProvider: config.ProviderClaude},
+		explainProviders: []string{config.ProviderClaude, config.ProviderOpenRouter},
+		explainLLMs:      map[string]llm.Streamer{config.ProviderClaude: claude, config.ProviderOpenRouter: openRouter},
+		mw:               mw.New(&fakeCache{}),
+	}
+	req := explainRequest(context.Background(), 1)
+	req.Body = io.NopCloser(switchingBody{req.Body, func() { s.SetExplainProvider(config.ProviderOpenRouter) }})
+	s.ServeHTTP(httptest.NewRecorder(), req)
+	if claude.prompt.Load() == nil || openRouter.prompt.Load() != nil {
+		t.Error("the request moved to the provider picked after it started")
+	}
+	if got := s.ExplainProvider(); got != config.ProviderOpenRouter {
+		t.Errorf("the pick was lost: %q", got)
+	}
+}
+
+// leavingClient is a model client whose caller goes away before it answers.
+type leavingClient struct{ leave func() }
+
+func (c leavingClient) Stream(context.Context, string, func(string)) llm.Result {
+	c.leave()
+	return llm.Result{Code: "cancelled"}
+}
+
+// comart cancels a running check in normal use. That is not the provider's
+// failure, and the log must not say so.
+func TestMemoirCheckLogsAClientThatLeft(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := log.Writer()
+	log.SetOutput(logs)
+	defer log.SetOutput(prev)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &Server{
+		cfg:        config.Config{MemoirProvider: config.ProviderClaude},
+		memoirLLMs: map[string]llm.Streamer{config.ProviderClaude: leavingClient{cancel}},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/memoir/check", strings.NewReader(`{"content":"I go home."}`)).WithContext(ctx)
+	req.Host = "127.0.0.1:8770"
+	req.Header.Set("Content-Type", "application/json")
+	s.ServeHTTP(httptest.NewRecorder(), req)
+	if out := logs.String(); !strings.Contains(out, "outcome=client_gone") {
+		t.Errorf("log: %s", out)
 	}
 }

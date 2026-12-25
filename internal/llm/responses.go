@@ -49,34 +49,6 @@ func NewResponses(cfg Config, hc *http.Client) *Responses {
 	return &Responses{base: New(cfg, hc)}
 }
 
-// Stream sends prompt as one user message and streams the answer.
-func (r *Responses) Stream(ctx context.Context, prompt string, onText func(string)) Result {
-	return r.run(ctx, prompt, nil, nil, nil, onText, nil)
-}
-
-// StreamImages is Stream with images attached after the prompt, in order.
-func (r *Responses) StreamImages(ctx context.Context, prompt string, images []Image, onText func(string)) Result {
-	return r.run(ctx, prompt, images, nil, nil, onText, nil)
-}
-
-// StreamWithSearch is Stream that also reports server-side searches and
-// fetches through onSearch (see SearchStreamer).
-func (r *Responses) StreamWithSearch(ctx context.Context, prompt string, onText func(string), onSearch func(bool)) Result {
-	return r.run(ctx, prompt, nil, nil, nil, onText, onSearch)
-}
-
-// StreamImagesWithSearch is StreamImages that also reports server-side
-// searches and fetches.
-func (r *Responses) StreamImagesWithSearch(ctx context.Context, prompt string, images []Image, onText func(string), onSearch func(bool)) Result {
-	return r.run(ctx, prompt, images, nil, nil, onText, onSearch)
-}
-
-// StreamWithTools runs the client-tool loop (see ToolStreamer) and reports
-// server-side searches and fetches through onSearch.
-func (r *Responses) StreamWithTools(ctx context.Context, prompt string, images []Image, tools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result {
-	return r.run(ctx, prompt, images, tools, exec, onText, onSearch)
-}
-
 // isServerTool reports whether an output item type is a web tool the provider
 // runs itself: OpenRouter's own (openrouter:web_search, openrouter:web_fetch,
 // what ai-service configures) or a provider's native search (web_search_call),
@@ -127,28 +99,30 @@ func (s *searchState) clear() {
 	s.onSearch(false)
 }
 
-// textJoin forwards answer text and separates message items. The model can
-// write a sentence, search, then write the answer as a new message item; the
+// textJoin forwards answer text and separates the parts a tool call comes
+// between. The model can write a sentence, search, then write the answer; the
 // two arrive with no whitespace between them ("…release page.[Go 1.27.4]…"
-// was measured on chat completions), so a message whose first text follows
-// earlier text that does not end in a newline starts a new paragraph.
+// was measured on chat completions), so when a new part's first text follows
+// earlier text that does not end in a newline, it starts a new paragraph. A
+// part is a new message item on the Responses API, and the text after a tool
+// call on Claude, whose cited answers also split one sentence into many blocks.
 type textJoin struct {
 	onText   func(string)
 	chars    int
 	lastByte byte
-	newItem  bool // a message item opened and has not sent text yet
+	newPart  bool // a part began and has not sent text yet
 }
 
-func (j *textJoin) messageStarted() { j.newItem = true }
+func (j *textJoin) startPart() { j.newPart = true }
 
 func (j *textJoin) write(s string) {
 	if s == "" {
 		return
 	}
-	if j.newItem && j.chars > 0 && j.lastByte != '\n' {
+	if j.newPart && j.chars > 0 && j.lastByte != '\n' {
 		j.emit("\n\n")
 	}
-	j.newItem = false
+	j.newPart = false
 	j.emit(s)
 }
 
@@ -178,7 +152,10 @@ type responsesTurn struct {
 	Err        error
 }
 
-func (r *Responses) run(ctx context.Context, prompt string, images []Image, tools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result {
+// StreamWithTools sends prompt and images as one user message, runs the
+// client-tool loop (see ToolStreamer) and reports server-side searches and
+// fetches through onSearch.
+func (r *Responses) StreamWithTools(ctx context.Context, prompt string, images []Image, tools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result {
 	cfg := r.base.cfg
 	input := []any{responsesUserMessage(prompt, images)}
 	allTools := mergeResponsesTools(cfg.Params["tools"], tools)
@@ -334,7 +311,7 @@ func (r *Responses) readTurn(body io.Reader, text *textJoin, search *searchState
 			case isServerTool(item.Type):
 				search.start(item.ID)
 			case item.Type == "message":
-				text.messageStarted()
+				text.startPart()
 			}
 		case "response.output_item.done":
 			var item responsesItem
@@ -415,13 +392,9 @@ func responsesUserMessage(prompt string, images []Image) map[string]any {
 // appends the client function tools in the Responses API's flat shape.
 func mergeResponsesTools(existing any, defs []ToolDef) []any {
 	var out []any
-	switch v := existing.(type) {
-	case []any:
-		out = append(out, v...)
-	case []map[string]any:
-		for _, item := range v {
-			out = append(out, item)
-		}
+	server, _ := existing.([]map[string]any)
+	for _, item := range server {
+		out = append(out, item)
 	}
 	for _, d := range defs {
 		out = append(out, map[string]any{

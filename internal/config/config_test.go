@@ -63,14 +63,13 @@ func TestLoadExplainProvider(t *testing.T) {
 		wantProvider       string
 		wantModel          string
 		wantMissingExplain bool
-		wantOK             bool
 	}{
-		{"neither key", nil, nil, "", "", true, true},
+		{"neither key", nil, nil, "", "", true},
 		// OPENROUTER_API_KEY adds one explain choice: GPT-6.2 Sol (keeping the
 		// old "openrouter" id).
-		{"openrouter", map[string]string{"OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.2-sol", false, true},
-		{"claude", map[string]string{"CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false, true},
-		{"both", map[string]string{"OPENROUTER_API_KEY": "or", "CLAUDE_API_KEY": "cl"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false, true},
+		{"openrouter", map[string]string{"OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.2-sol", false},
+		{"claude", map[string]string{"CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false},
+		{"both", map[string]string{"OPENROUTER_API_KEY": "or", "CLAUDE_API_KEY": "cl"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,11 +81,8 @@ func TestLoadExplainProvider(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			c, missing, err := Load()
-			if (err == nil) != tc.wantOK {
-				t.Fatalf("err %v, want ok=%v", err, tc.wantOK)
-			}
-			if !tc.wantOK {
-				return
+			if err != nil {
+				t.Fatal(err)
 			}
 			if len(c.ExplainProviders) != len(tc.wantProviders) {
 				t.Fatalf("providers %v, want %v", c.ExplainProviders, tc.wantProviders)
@@ -212,12 +208,11 @@ func TestLoadAskProvider(t *testing.T) {
 		wantProvider   string
 		wantModel      string
 		wantMissingAsk bool
-		wantOK         bool
 	}{
-		{"no key", nil, nil, "", "", true, true},
-		{"claude", map[string]string{"ASK_CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false, true},
-		{"openrouter", map[string]string{"ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.2-sol", false, true},
-		{"both", map[string]string{"ASK_CLAUDE_API_KEY": "cl", "ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false, true},
+		{"no key", nil, nil, "", "", true},
+		{"claude", map[string]string{"ASK_CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false},
+		{"openrouter", map[string]string{"ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.2-sol", false},
+		{"both", map[string]string{"ASK_CLAUDE_API_KEY": "cl", "ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,11 +224,8 @@ func TestLoadAskProvider(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			c, missing, err := Load()
-			if (err == nil) != tc.wantOK {
-				t.Fatalf("err %v, want ok=%v", err, tc.wantOK)
-			}
-			if !tc.wantOK {
-				return
+			if err != nil {
+				t.Fatal(err)
 			}
 			if len(c.AskProviders) != len(tc.wantProviders) {
 				t.Fatalf("providers %v, want %v", c.AskProviders, tc.wantProviders)

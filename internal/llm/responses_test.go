@@ -66,7 +66,7 @@ func TestResponsesReportsServerToolsAsTheyRun(t *testing.T) {
 		rMsgAdded, rDelta("The "), rDelta("answer."), rCompleted,
 	)}}
 	var rec recorder
-	res := newTestResponses(ft, nil).StreamWithSearch(context.Background(), "q", rec.text, rec.search)
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, rec.text, rec.search)
 	if !res.OK {
 		t.Fatalf("result %+v", res)
 	}
@@ -82,7 +82,7 @@ func TestResponsesOverlappingServerToolsAreOneSpan(t *testing.T) {
 		rSearchAdd, rFetchAdd, rSearchDone, rFetchDone, rMsgAdded, rDelta("ok"), rCompleted,
 	)}}
 	var rec recorder
-	res := newTestResponses(ft, nil).StreamWithSearch(context.Background(), "q", rec.text, rec.search)
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, rec.text, rec.search)
 	if got, want := rec.String(), "search:on | search:off | t:ok"; !res.OK || got != want {
 		t.Fatalf("got %s (%+v), want %s", got, res, want)
 	}
@@ -93,7 +93,7 @@ func TestResponsesClosesAnOpenSearchWhenTheStreamIsCut(t *testing.T) {
 	cut := ": OPENROUTER PROCESSING\n\ndata: " + rSearchAdd + "\n\n"
 	ft := &fakeTransport{statuses: []int{200}, bodies: []string{cut}}
 	var rec recorder
-	res := newTestResponses(ft, nil).StreamWithSearch(context.Background(), "q", rec.text, rec.search)
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, rec.text, rec.search)
 	if res.Code != "stream-cut" {
 		t.Fatalf("result %+v", res)
 	}
@@ -106,7 +106,7 @@ func TestResponsesClosesAnOpenSearchWhenTheStreamIsCut(t *testing.T) {
 func TestResponsesTextClosesAnUnfinishedSearch(t *testing.T) {
 	ft := &fakeTransport{statuses: []int{200}, bodies: []string{rsse(rSearchAdd, rMsgAdded, rDelta("ok"), rCompleted)}}
 	var rec recorder
-	res := newTestResponses(ft, nil).StreamWithSearch(context.Background(), "q", rec.text, rec.search)
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, rec.text, rec.search)
 	if got := rec.String(); !res.OK || got != "search:on | search:off | t:ok" {
 		t.Fatalf("got %s (%+v)", got, res)
 	}
@@ -122,7 +122,7 @@ func TestResponsesSeparatesMessageItems(t *testing.T) {
 		rDelta("[Go 1.27.4](https://go.dev) is out."), rCompleted,
 	)}}
 	var sb strings.Builder
-	res := newTestResponses(ft, nil).Stream(context.Background(), "q", func(s string) { sb.WriteString(s) })
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, func(s string) { sb.WriteString(s) }, nil)
 	if want := "Let me check.\n\n[Go 1.27.4](https://go.dev) is out."; !res.OK || sb.String() != want {
 		t.Fatalf("got %q (%+v), want %q", sb.String(), res, want)
 	}
@@ -137,7 +137,7 @@ func TestResponsesSeparatorOnlyWhenNeeded(t *testing.T) {
 		rDelta("Line two"), rCompleted,
 	)}}
 	var sb strings.Builder
-	res := newTestResponses(ft, nil).Stream(context.Background(), "q", func(s string) { sb.WriteString(s) })
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, func(s string) { sb.WriteString(s) }, nil)
 	if want := "Line one\nLine two"; !res.OK || sb.String() != want {
 		t.Fatalf("got %q (%+v), want %q", sb.String(), res, want)
 	}
@@ -172,7 +172,7 @@ func TestResponsesFailures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := &fakeTransport{statuses: []int{200}, bodies: []string{tc.body}}
-			res := newTestResponses(ft, nil).Stream(context.Background(), "q", nil)
+			res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, nil, nil)
 			if res.OK || res.Code != tc.code || !strings.Contains(res.Message, tc.msg) {
 				t.Fatalf("result %+v, want code %q with %q", res, tc.code, tc.msg)
 			}
@@ -183,7 +183,7 @@ func TestResponsesFailures(t *testing.T) {
 func TestResponsesRetriesBusyUpstream(t *testing.T) {
 	ft := &fakeTransport{statuses: []int{503, 200}, bodies: []string{`{"error":{"message":"busy"}}`, rsse(rMsgAdded, rDelta("ok"), rCompleted)}}
 	var sb strings.Builder
-	res := newTestResponses(ft, nil).Stream(context.Background(), "q", func(s string) { sb.WriteString(s) })
+	res := newTestResponses(ft, nil).StreamWithTools(context.Background(), "q", nil, nil, nil, func(s string) { sb.WriteString(s) }, nil)
 	if !res.OK || sb.String() != "ok" || ft.calls.Load() != 2 {
 		t.Fatalf("got %q %+v after %d calls", sb.String(), res, ft.calls.Load())
 	}
@@ -199,7 +199,7 @@ func TestResponsesRequestShape(t *testing.T) {
 		"tools":             []map[string]any{{"type": "openrouter:web_search"}},
 	}
 	images := []Image{{MediaType: "image/png", Data: "AAA"}, {MediaType: "image/jpeg", Data: "BBB"}}
-	res := newTestResponses(ft, params).StreamImages(context.Background(), "look", images, nil)
+	res := newTestResponses(ft, params).StreamWithTools(context.Background(), "look", images, nil, nil, nil, nil)
 	if !res.OK {
 		t.Fatalf("result %+v", res)
 	}
@@ -317,19 +317,4 @@ func TestResponsesStopsARunawayToolLoop(t *testing.T) {
 	}
 }
 
-// The Responses client satisfies every interface the Ask handler checks for.
-func TestResponsesImplementsTheAskInterfaces(t *testing.T) {
-	var s Streamer = NewResponses(Config{}, nil)
-	if _, ok := s.(ImageStreamer); !ok {
-		t.Error("not an ImageStreamer")
-	}
-	if _, ok := s.(SearchStreamer); !ok {
-		t.Error("not a SearchStreamer")
-	}
-	if _, ok := s.(SearchImageStreamer); !ok {
-		t.Error("not a SearchImageStreamer")
-	}
-	if _, ok := s.(ToolStreamer); !ok {
-		t.Error("not a ToolStreamer")
-	}
-}
+var _ ToolStreamer = (*Responses)(nil)

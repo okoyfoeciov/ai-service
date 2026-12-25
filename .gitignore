@@ -12,5 +12,3 @@
 *.env
 # Raw network captures.
 *.har
-
-__pycache__/

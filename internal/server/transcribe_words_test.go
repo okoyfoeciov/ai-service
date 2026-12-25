@@ -10,15 +10,13 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
-	"sync"
 	"testing"
 
 	"ai-service/internal/config"
 )
 
-// ?words=1 on /api/transcribe/stream (2026-12-13): comart's listening card
-// asks for every word's timing so the reader can loop one word or a phrase of
-// the clip. These tests pin the answer's shape, that every other caller's
+// ?words=1 on /api/transcribe/stream (2026-12-13): comart's cards ask for every
+// word's timing so the reader can loop one word or a phrase of the clip. These tests pin the answer's shape, that every other caller's
 // answer is byte for byte what it was, and that the words never reach the log.
 
 // wordsFixture is the fake AssemblyAI's answer: an aligned word, one it could
@@ -155,32 +153,13 @@ func TestTranscribeStreamWithoutWordsIsUnchanged(t *testing.T) {
 	}
 }
 
-// lockedBuffer is a log destination the test can read while a server
-// goroutine might still write to it.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 // ?words=1 adds "words" to today's answer: every word in AssemblyAI's order,
 // start_ms/end_ms in first_word_ms's time base (milliseconds from the first
 // sample, passed through as AssemblyAI sent them), and a word it could not
 // align as text only. It asks AssemblyAI for timestamps even beside
 // timestamps=0, and nothing of the words or the text reaches the log.
 func TestTranscribeStreamWordsQuery(t *testing.T) {
-	logs := &lockedBuffer{}
+	logs := &syncBuffer{}
 	prevLog := log.Writer()
 	log.SetOutput(logs)
 	t.Cleanup(func() { log.SetOutput(prevLog) })

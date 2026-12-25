@@ -1,9 +1,7 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
+	"cmp"
 	"log"
 	"net/http"
 	"strings"
@@ -21,25 +19,12 @@ func (s *Server) AskProviders() []string {
 
 // AskProvider returns the provider /api/ask is using now.
 func (s *Server) AskProvider() string {
-	if v, ok := s.askProvider.Load().(string); ok && v != "" {
-		return v
-	}
-	// A Server built by hand in a test has no atomic value; fall back to the
-	// configuration it was given.
-	return s.cfg.AskProvider
+	return currentProvider(&s.askProvider, s.cfg.AskProvider)
 }
 
-// SetAskProvider switches /api/ask to provider. It reports false for a
-// provider that is not configured, so a stale saved selection or a bogus menu
-// click cannot route a question to a service without a key.
+// SetAskProvider switches /api/ask to provider (see pickProvider).
 func (s *Server) SetAskProvider(provider string) bool {
-	for _, enabled := range s.askProviders {
-		if provider == enabled {
-			s.askProvider.Store(provider)
-			return true
-		}
-	}
-	return false
+	return pickProvider(&s.askProvider, s.askProviders, provider)
 }
 
 // The Ask routes send every round's screenshots, so these caps keep one card
@@ -58,15 +43,17 @@ const (
 //
 // The SSE contract is /api/explain's: `chunk` events carry answer fragments,
 // an optional `error` event carries a user-readable message, and `done` is
-// always the last event. Every Ask starts with a `search` event
-// ({active:false,enabled:true}); both providers then send
+// always the last event. Every Ask that reaches the model starts with a
+// `search` event ({active:false,enabled:true}); both providers then send
 // {active:true/false,enabled:true} around a server-side search or fetch
 // (Claude's server_tool_use blocks, OpenRouter's Responses API server-tool
-// items). HTTP status stays 200 after the stream opens.
+// items). With BRAVE_SEARCH_API_KEY set, `images` events report the image tools
+// (searching, found, empty, error, ready; see ask_images.go). HTTP status stays
+// 200 after the stream opens.
 func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	// Resolve the tray choice once. A tray switch while this request is being
-	// decoded must not pair the old prompt with the new provider's client.
+	// Resolve the tray choice once, so a switch mid-request cannot pair this
+	// request's log line with another provider's answer.
 	provider := s.AskProvider()
 	streamer := s.askLLMs[provider]
 	model := s.cfg.AskModelFor(provider)
@@ -79,31 +66,15 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	history := 0
 	screenshots := 0
 	defer func() {
-		providerName, modelName := provider, model
-		if providerName == "" {
-			providerName = "none"
-		}
-		if modelName == "" {
-			modelName = "-"
-		}
-		suffix := ""
-		if errMsg != "" {
-			errMsg = strings.ReplaceAll(errMsg, "\n", " ")
-			if len(errMsg) > 240 {
-				errMsg = errMsg[:240] + "…"
-			}
-			suffix = fmt.Sprintf(" error=%q", errMsg)
-		}
 		log.Printf("ask[%s]: model=%s status=%d outcome=%s items=%d contexts=%d history=%d screenshots=%d duration=%s%s",
-			providerName, modelName, sw.Status(), outcome, items, contexts, history, screenshots,
-			time.Since(start).Round(time.Millisecond), suffix)
+			cmp.Or(provider, "none"), cmp.Or(model, "-"), sw.Status(), outcome, items, contexts, history, screenshots,
+			time.Since(start).Round(time.Millisecond), logError(errMsg))
 	}()
 
 	if !requireType(w, r, "application/json", isJSON) {
 		outcome = "bad_content_type"
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
 	var body struct {
 		Question    string            `json:"question"`
 		Items       []prompt.Item     `json:"items"`
@@ -116,15 +87,8 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			Screenshot string `json:"screenshot"`
 		} `json:"timeline"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			outcome = "too_large"
-			jsonError(w, "Request too large.", http.StatusRequestEntityTooLarge)
-			return
-		}
-		outcome = "invalid_json"
-		jsonError(w, "Invalid JSON.", http.StatusBadRequest)
+	if failed := decodeJSON(w, r, &body); failed != "" {
+		outcome = failed
 		return
 	}
 	items = len(body.Items)
@@ -132,24 +96,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	history = len(body.History)
 	screenshots = len(body.Screenshots)
 
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream; charset=utf-8")
-	h.Set("Cache-Control", "no-store, no-transform")
-	h.Set("Connection", "keep-alive")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush() // open the stream now, not at the first event
-	}
-	send := func(event string, data any) {
-		b, _ := json.Marshal(data)
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
+	send := startSSE(sw)
 	defer send("done", map[string]any{})
 
 	ctx := r.Context()
@@ -176,12 +123,6 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		outcome = "missing_screenshot"
 		errMsg = "A screenshot is no longer available. Take it again."
-		send("error", map[string]any{"message": errMsg})
-		return
-	}
-	if len(images) > maxAskImages {
-		outcome = "too_many_screenshots"
-		errMsg = "This Ask card can carry at most 10 screenshots."
 		send("error", map[string]any{"message": errMsg})
 		return
 	}
@@ -212,7 +153,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	p := prompt.BuildAskWeb(body.Question, body.Items, body.Contexts, body.History, len(images), timeline, start)
+	p := prompt.BuildAsk(body.Question, body.Items, body.Contexts, body.History, len(images), timeline, start)
 	// The image tools are client tools: the main model decides whether to call
 	// them, and the backend executes Brave when it does. They are available on
 	// both Ask choices because they are not the provider's web search. Without
@@ -223,42 +164,18 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		tools = askImageTools()
 		toolExec = s.askImageExecutor(len(body.History), send)
 	}
-	// Every Ask choice has the provider's web tools. Tell the card so its idle
-	// indicator can say "Searching the web…" instead of guessing from a pause
-	// in the answer.
+	// Every Ask choice has the provider's web tools (Claude's, or OpenRouter's
+	// server tools). They run before the model writes the answer. Tell the card
+	// they are there, and then when one starts and ends, so its indicator can say
+	// "Searching the web…" instead of guessing from a pause in the answer.
 	send("search", map[string]any{"active": false, "enabled": true})
 	onText := func(t string) {
 		send("chunk", map[string]any{"text": t})
 	}
-	// The provider's own search or fetch (Claude's, or OpenRouter's server
-	// tools) runs before the model writes the answer. Tell the card when that
-	// happens, so its indicator can say "Searching the
-	// web…" during the silent part instead of guessing from a pause in the
-	// text.
 	onSearch := func(active bool) {
 		send("search", map[string]any{"active": active, "enabled": true})
 	}
-	var result llm.Result
-	if toolStreamer, ok := streamer.(llm.ToolStreamer); ok && toolExec != nil {
-		result = toolStreamer.StreamWithTools(ctx, p, images, tools, toolExec, onText, onSearch)
-	} else if len(images) > 0 {
-		if searchStreamer, ok := streamer.(llm.SearchImageStreamer); ok {
-			result = searchStreamer.StreamImagesWithSearch(ctx, p, images, onText, onSearch)
-		} else {
-			imageStreamer, ok := streamer.(llm.ImageStreamer)
-			if !ok {
-				outcome = "no_image_support"
-				errMsg = "The selected Ask model does not accept screenshots."
-				send("error", map[string]any{"message": errMsg})
-				return
-			}
-			result = imageStreamer.StreamImages(ctx, p, images, onText)
-		}
-	} else if searchStreamer, ok := streamer.(llm.SearchStreamer); ok {
-		result = searchStreamer.StreamWithSearch(ctx, p, onText, onSearch)
-	} else {
-		result = streamer.Stream(ctx, p, onText)
-	}
+	result := streamer.StreamWithTools(ctx, p, images, tools, toolExec, onText, onSearch)
 	if !result.OK {
 		if ctx.Err() != nil {
 			outcome = "client_gone"

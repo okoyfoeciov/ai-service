@@ -1,13 +1,14 @@
 // Package brave is the client for Brave's Image Search API. It is deliberately
 // small: one request per search, a short timeout, and the filtering /api/ask
 // needs before it shows candidates to a model. The API key stays in
-// ai-service.env; nothing here is exposed to the extension.
+// ai-service.env; nothing here is exposed to a client.
 package brave
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -61,7 +62,6 @@ type Candidate struct {
 	OriginalURL string
 	Width       int
 	Height      int
-	Confidence  string
 }
 
 // Client sends image searches to Brave. HTTP should have no overall timeout;
@@ -97,31 +97,24 @@ func (e *Error) Error() string {
 
 type searchResponse struct {
 	Query struct {
-		Original          string `json:"original"`
 		Altered           string `json:"altered"`
 		ShowStrictWarning bool   `json:"show_strict_warning"`
 	} `json:"query"`
 	Results []struct {
-		Title       string `json:"title"`
-		URL         string `json:"url"`
-		Source      string `json:"source"`
-		PageFetched string `json:"page_fetched"`
-		Thumbnail   struct {
+		Title     string `json:"title"`
+		URL       string `json:"url"`
+		Source    string `json:"source"`
+		Thumbnail struct {
 			Src    string `json:"src"`
 			Width  int    `json:"width"`
 			Height int    `json:"height"`
 		} `json:"thumbnail"`
 		Properties struct {
-			URL         string `json:"url"`
-			Placeholder string `json:"placeholder"`
-			Width       int    `json:"width"`
-			Height      int    `json:"height"`
+			URL    string `json:"url"`
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
 		} `json:"properties"`
-		Confidence string `json:"confidence"`
 	} `json:"results"`
-	Extra struct {
-		MightBeOffensive bool `json:"might_be_offensive"`
-	} `json:"extra"`
 }
 
 // Search runs one image search and returns filtered candidates in Brave's
@@ -168,7 +161,7 @@ func (c *Client) Search(ctx context.Context, query string) ([]Candidate, error) 
 
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("image search timed out")
 		}
 		return nil, fmt.Errorf("image search failed: %w", err)
@@ -242,7 +235,6 @@ func (c *Client) Search(ctx context.Context, query string) ([]Candidate, error) 
 			OriginalURL: original,
 			Width:       width,
 			Height:      height,
-			Confidence:  strings.TrimSpace(r.Confidence),
 		})
 		if len(out) >= SearchCount {
 			break
@@ -257,11 +249,7 @@ func (c *Client) Search(ctx context.Context, query string) ([]Candidate, error) 
 // becoming a generic fetcher.
 func (c *Client) Download(ctx context.Context, rawURL string) (mediaType, data string, err error) {
 	u, err := url.Parse(rawURL)
-	host := c.ThumbHost
-	if host == "" {
-		host = "imgs.search.brave.com"
-	}
-	if err != nil || u.Scheme != "https" || u.Hostname() != host {
+	if err != nil || u.Scheme != "https" || u.Hostname() != c.ThumbHost {
 		return "", "", fmt.Errorf("not a Brave image URL")
 	}
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)

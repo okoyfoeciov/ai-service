@@ -1,8 +1,9 @@
 // Command ai-service is the localhost LLM backend for comart (its Chrome
-// extension: word explanations and pronunciations; its desktop app:
-// transcription, the writing check, Ask and screenshots) and Cairn's Memoir
-// tab (proofreading). It binds to loopback and nothing fronts it, so
-// loopback is the trust boundary.
+// extension: word explanations and pronunciations; its desktop app: those,
+// transcription, live captions, the writing check, Ask and screenshots) and
+// Cairn (its Memoir tab: proofreading; its EPUB reader: explanations and
+// pronunciations). It binds to loopback and nothing fronts it, so loopback is
+// the trust boundary.
 // run.sh starts it under the launchd agent (macOS) or systemd user unit
 // (Linux) that install.sh writes.
 package main
@@ -25,15 +26,10 @@ import (
 	"ai-service/internal/tray"
 )
 
-// The cache rows the tray pickers write, so each chosen provider survives a
-// restart. They never expire.
-const (
-	savedTranscribeProviderKey = "transcribe:provider"
-	savedLiveProviderKey       = "live:provider"
-	savedExplainProviderKey    = "explain:provider"
-	savedAskProviderKey        = "ask:provider"
-	savedMemoirProviderKey     = "memoir:provider"
-)
+// savedKey is the cache row where the tray keeps one route's choice, so it
+// survives a restart: "transcribe:provider", "live:provider" and so on. These
+// rows never expire. kind is one of tray's Pick constants.
+func savedKey(kind string) string { return kind + ":provider" }
 
 func main() {
 	cfg, missing, err := config.Load()
@@ -76,44 +72,33 @@ func main() {
 	// A saved tray choice wins over the config default, but only when that
 	// provider still has a key: removing a key must not leave a route pointing
 	// at a service that is no longer configured.
-	multiTranscribe := len(cfg.TranscribeProviders) > 1
-	multiLive := len(cfg.LiveProviders) > 1
-	multiExplain := len(cfg.ExplainProviders) > 1
-	multiAsk := len(cfg.AskProviders) > 1
-	multiMemoir := len(cfg.MemoirProviders) > 1
-	picker := multiTranscribe || multiLive || multiExplain || multiAsk || multiMemoir
-	if multiTranscribe {
-		if saved, ok := st.Get(savedTranscribeProviderKey); ok && app.SetTranscribeProvider(saved) {
-			cfg.TranscribeProvider = saved
-			log.Printf("transcribe provider: %s (saved by the tray picker)", saved)
+	picker := false
+	for _, route := range []struct {
+		kind      string
+		providers []string
+		set       func(string) bool
+		current   *string
+	}{
+		{tray.PickTranscribe, cfg.TranscribeProviders, app.SetTranscribeProvider, &cfg.TranscribeProvider},
+		{tray.PickLive, cfg.LiveProviders, app.SetLiveProvider, &cfg.LiveProvider},
+		{tray.PickExplain, cfg.ExplainProviders, app.SetExplainProvider, &cfg.ExplainProvider},
+		{tray.PickAsk, cfg.AskProviders, app.SetAskProvider, &cfg.AskProvider},
+		{tray.PickMemoir, cfg.MemoirProviders, app.SetMemoirProvider, &cfg.MemoirProvider},
+	} {
+		if len(route.providers) < 2 {
+			continue
 		}
-	}
-	if multiLive {
-		if saved, ok := st.Get(savedLiveProviderKey); ok && app.SetLiveProvider(saved) {
-			cfg.LiveProvider = saved
-			log.Printf("live provider: %s (saved by the tray picker)", saved)
+		picker = true
+		saved, ok := st.Get(savedKey(route.kind))
+		if !ok {
+			continue
 		}
-	}
-	if multiExplain {
-		saved, ok := st.Get(savedExplainProviderKey)
-		if next, retired := config.RetiredExplainProviders[saved]; ok && retired {
+		if next, retired := config.RetiredExplainProviders[saved]; retired && route.kind == tray.PickExplain {
 			saved = next
 		}
-		if ok && app.SetExplainProvider(saved) {
-			cfg.ExplainProvider = saved
-			log.Printf("explain provider: %s (saved by the tray picker)", saved)
-		}
-	}
-	if multiAsk {
-		if saved, ok := st.Get(savedAskProviderKey); ok && app.SetAskProvider(saved) {
-			cfg.AskProvider = saved
-			log.Printf("ask provider: %s (saved by the tray picker)", saved)
-		}
-	}
-	if multiMemoir {
-		if saved, ok := st.Get(savedMemoirProviderKey); ok && app.SetMemoirProvider(saved) {
-			cfg.MemoirProvider = saved
-			log.Printf("memoir provider: %s (saved by the tray picker)", saved)
+		if route.set(saved) {
+			*route.current = saved
+			log.Printf("%s provider: %s (saved by the tray picker)", route.kind, saved)
 		}
 	}
 
@@ -181,23 +166,12 @@ func main() {
 		log.Printf("tray: multiple providers are configured; the pickers are in the menu bar")
 		trayActive.Store(true)
 		tray.Run(app, func(kind, provider string) {
-			switch kind {
-			case tray.PickTranscribe:
-				st.Set(savedTranscribeProviderKey, provider, 0)
-			case tray.PickLive:
-				st.Set(savedLiveProviderKey, provider, 0)
-			case tray.PickExplain:
-				st.Set(savedExplainProviderKey, provider, 0)
-			case tray.PickAsk:
-				st.Set(savedAskProviderKey, provider, 0)
-			case tray.PickMemoir:
-				st.Set(savedMemoirProviderKey, provider, 0)
-			}
+			st.Set(savedKey(kind), provider, 0)
 		})
 		trayActive.Store(false)
 	}
-	// Shutdown returns as soon as Shutdown starts, not when it ends; wait for
-	// the drain before the deferred st.Close() and the process exit.
+	// Wait for the signal, or for the drain it started, before the deferred
+	// st.Close() and the process exit.
 	<-shutdownDone
 	log.Println("stopped")
 }

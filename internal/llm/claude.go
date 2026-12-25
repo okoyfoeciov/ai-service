@@ -29,15 +29,17 @@ type ClaudeConfig struct {
 	// for the log only: Claude clients with the same model would otherwise log
 	// identical lines.
 	Route string
-	// WebSearch enables Claude's server-side web search tool. Only /api/ask's
-	// web-enabled choices set it; Explain and Memoir must not.
+	// WebSearch enables Claude's server-side web search tool. Only /api/ask
+	// sets it; Explain and Memoir must not.
 	WebSearch bool
-	// WebSearchMaxUses caps searches in one turn when WebSearch is on.
+	// WebSearchMaxUses caps searches in one turn. Set it whenever WebSearch is on:
+	// it is sent as it is, and the API's minimum is 1.
 	WebSearchMaxUses int64
 	// WebFetch enables Claude's server-side web fetch tool. Like WebSearch, it
-	// belongs only to /api/ask's web-enabled choices.
+	// belongs only to /api/ask.
 	WebFetch bool
-	// WebFetchMaxUses caps fetches in one turn when WebFetch is on.
+	// WebFetchMaxUses caps fetches in one turn. Set it whenever WebFetch is on:
+	// it is sent as it is, and the API's minimum is 1.
 	WebFetchMaxUses int64
 	// WebFetchMaxContentTokens caps the fetched text added to the context.
 	// Zero leaves the API's own behaviour (no cap), so callers should set it.
@@ -48,9 +50,10 @@ type ClaudeConfig struct {
 // official SDK. It has the same Stream contract as Client, so a handler can
 // use either.
 //
-// The request carries the model, max_tokens, adaptive thinking and the effort,
-// plus Claude's web-search and web-fetch tools only on the web-enabled
-// /api/ask choice. It carries no sampling settings and no refusal fallback. A
+// The request carries the model, max_tokens, adaptive thinking and the effort;
+// on /api/ask also the screenshots, Claude's web-search and web-fetch tools and
+// the client tools passed to StreamWithTools (search_images and show_images).
+// It carries no sampling settings and no refusal fallback. A
 // fallback would answer from another model after a refusal, which is the silent
 // re-routing this service is set up to avoid; a refusal is reported as an error
 // instead.
@@ -91,38 +94,16 @@ func NewClaude(cfg ClaudeConfig, hc *http.Client) *Claude {
 // Stream sends prompt as one user message and calls onText for each fragment
 // of the answer. Thinking is dropped: callers want the answer only.
 func (c *Claude) Stream(ctx context.Context, prompt string, onText func(string)) Result {
-	return c.StreamImagesWithSearch(ctx, prompt, nil, onText, nil)
+	return c.StreamWithTools(ctx, prompt, nil, nil, nil, onText, nil)
 }
 
-// StreamImages is Stream with images attached to the same user message. The
-// images keep their slice order, which is the order the reader captured them;
-// the prompt says how to read that order.
-func (c *Claude) StreamImages(ctx context.Context, prompt string, images []Image, onText func(string)) Result {
-	return c.StreamImagesWithSearch(ctx, prompt, images, onText, nil)
-}
-
-// StreamWithSearch is Stream with a server-tool web status callback.
-func (c *Claude) StreamWithSearch(ctx context.Context, prompt string, onText func(string), onSearch func(bool)) Result {
-	return c.StreamImagesWithSearch(ctx, prompt, nil, onText, onSearch)
-}
-
-// StreamWithTools is StreamImages with native client tools. Claude decides
-// whether to call them; the backend executes each tool_use and returns a
-// tool_result. The loop handles both client tools and pending server tools, as
-// the Messages API's mixed-tool rules require.
-func (c *Claude) StreamWithTools(ctx context.Context, prompt string, images []Image, tools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result {
-	return c.streamImages(ctx, prompt, images, tools, exec, onText, onSearch)
-}
-
-// StreamImagesWithSearch is StreamImages with a web status callback. The
-// callback fires when Claude opens a web_search or web_fetch server_tool_use
-// block (onSearch(true)) and when the corresponding result starts arriving
-// (onSearch(false)).
-func (c *Claude) StreamImagesWithSearch(ctx context.Context, prompt string, images []Image, onText func(string), onSearch func(bool)) Result {
-	return c.streamImages(ctx, prompt, images, nil, nil, onText, onSearch)
-}
-
-func (c *Claude) streamImages(ctx context.Context, prompt string, images []Image, clientTools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result {
+// StreamWithTools is Stream with images and native client tools (see
+// ToolStreamer). Claude decides whether to call them; exec runs each tool_use
+// and the loop returns a tool_result. The loop handles both client tools and
+// pending server tools, as the Messages API's mixed-tool rules require.
+// onSearch(true) fires when Claude opens a web_search or web_fetch
+// server_tool_use block, onSearch(false) when its result starts arriving.
+func (c *Claude) StreamWithTools(ctx context.Context, prompt string, images []Image, clientTools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(images)+1)
 	blocks = append(blocks, anthropic.NewTextBlock(prompt))
 	for _, img := range images {
@@ -139,24 +120,16 @@ func (c *Claude) streamImages(ctx context.Context, prompt string, images []Image
 	}
 	var tools []anthropic.ToolUnionParam
 	if c.cfg.WebSearch {
-		uses := c.cfg.WebSearchMaxUses
-		if uses <= 0 {
-			uses = 2
-		}
 		tools = append(tools, anthropic.ToolUnionParam{
 			OfWebSearchTool20250305: &anthropic.WebSearchTool20250305Param{
-				MaxUses:        anthropic.Int(uses),
+				MaxUses:        anthropic.Int(c.cfg.WebSearchMaxUses),
 				AllowedCallers: []string{"direct"},
 			},
 		})
 	}
 	if c.cfg.WebFetch {
-		uses := c.cfg.WebFetchMaxUses
-		if uses <= 0 {
-			uses = 2
-		}
 		fetch := &anthropic.WebFetchTool20250910Param{
-			MaxUses: anthropic.Int(uses),
+			MaxUses: anthropic.Int(c.cfg.WebFetchMaxUses),
 		}
 		if c.cfg.WebFetchMaxContentTokens > 0 {
 			fetch.MaxContentTokens = anthropic.Int(c.cfg.WebFetchMaxContentTokens)
@@ -178,19 +151,12 @@ func (c *Claude) streamImages(ctx context.Context, prompt string, images []Image
 	pauses := 0
 	toolRounds := 0
 	attempt := 0
-	totalText := 0
 	web := &webToolTracker{notify: onSearch}
-	textOut := onText
-	if onText != nil {
-		textOut = func(s string) {
-			totalText += len(s)
-			onText(s)
-		}
-	}
+	text := &textJoin{onText: onText}
 	for {
 		params.Messages = messages
 		stream := c.client.Messages.NewStreaming(ctx, params)
-		res, msg, httpErr := c.read(ctx, stream, textOut, web, totalText)
+		res, msg, httpErr := c.read(ctx, stream, text, web)
 		_ = stream.Close()
 		if httpErr == nil {
 			switch res.Code {
@@ -201,6 +167,7 @@ func (c *Claude) streamImages(ctx context.Context, prompt string, images []Image
 				}
 				messages = append(messages, msg.ToParam())
 				pauses++
+				attempt = 0
 				continue
 			case "tool-use":
 				if exec == nil || len(clientTools) == 0 || msg == nil {
@@ -228,6 +195,7 @@ func (c *Claude) streamImages(ctx context.Context, prompt string, images []Image
 				}
 				messages = append(messages, anthropic.NewUserMessage(results...))
 				toolRounds++
+				attempt = 0
 				continue
 			default:
 				return res
@@ -272,31 +240,16 @@ func claudeClientToolUses(msg *anthropic.Message) []claudeToolUse {
 }
 
 func claudeToolParam(def ToolDef) anthropic.ToolUnionParam {
+	required, _ := def.Schema["required"].([]string)
 	return anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
 		Name:        def.Name,
 		Description: anthropic.String(def.Description),
 		InputSchema: anthropic.ToolInputSchemaParam{
 			Properties:  def.Schema["properties"],
-			Required:    schemaRequired(def.Schema["required"]),
+			Required:    required,
 			ExtraFields: map[string]any{"additionalProperties": false},
 		},
 	}}
-}
-
-func schemaRequired(v any) []string {
-	switch x := v.(type) {
-	case []string:
-		return x
-	case []any:
-		out := make([]string, 0, len(x))
-		for _, item := range x {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
 }
 
 func claudeToolResultBlock(toolUseID string, tr ToolResult) anthropic.ContentBlockParamUnion {
@@ -368,27 +321,28 @@ func (w *webToolTracker) finish(id string) {
 }
 
 // read consumes the stream. It returns a non-nil *anthropic.Error, and no
-// Result, when the API answered the request itself with an HTTP error: Stream
-// decides whether to retry that. Everything else, including an error event
-// inside an open stream, is a Result. As in Client.read, the answer is judged at
-// the end, so no caller takes a partial answer for a whole one.
+// Result, when the API answered the request itself with an HTTP error:
+// StreamWithTools decides whether to retry that. Everything else, including an
+// error event inside an open stream, is a Result. As in Client.read, the answer
+// is judged at the end, so no caller takes a partial answer for a whole one.
 //
-// The accumulated Message is returned with the Result. StreamImages needs it
-// only for pause_turn: the Messages API continues that turn when the paused
-// assistant message is sent back unchanged.
+// The accumulated Message is returned with the Result. StreamWithTools needs it
+// for pause_turn and for tool_use: both continue the turn by sending the
+// assistant message back unchanged.
 func (c *Claude) read(ctx context.Context, stream interface {
 	Next() bool
 	Current() anthropic.MessageStreamEventUnion
 	Err() error
-}, onText func(string), web *webToolTracker, priorText int) (Result, *anthropic.Message, *anthropic.Error) {
+}, text *textJoin, web *webToolTracker) (Result, *anthropic.Message, *anthropic.Error) {
 	var (
-		textChars int
-		stop      anthropic.StopReason
-		details   anthropic.RefusalStopDetails
-		accErr    error
+		started bool
+		stop    anthropic.StopReason
+		details anthropic.RefusalStopDetails
+		accErr  error
 	)
 	acc := &anthropic.Message{}
 	for stream.Next() {
+		started = true
 		ev := stream.Current()
 		if err := acc.Accumulate(ev); err != nil && accErr == nil {
 			accErr = err
@@ -400,6 +354,9 @@ func (c *Claude) read(ctx context.Context, stream interface {
 			// config says.
 			log.Printf("llm[%s]: asked %s, answered by %s (message %s)", c.logName(), c.cfg.Model, ev.Message.Model, ev.Message.ID)
 		case anthropic.ContentBlockStartEvent:
+			if t := ev.ContentBlock.Type; t == "server_tool_use" || t == "tool_use" {
+				text.startPart()
+			}
 			switch {
 			case ev.ContentBlock.Type == "server_tool_use" &&
 				(ev.ContentBlock.Name == "web_search" || ev.ContentBlock.Name == "web_fetch"):
@@ -409,11 +366,8 @@ func (c *Claude) read(ctx context.Context, stream interface {
 				web.finish(ev.ContentBlock.ToolUseID)
 			}
 		case anthropic.ContentBlockDeltaEvent:
-			if td, ok := ev.Delta.AsAny().(anthropic.TextDelta); ok && td.Text != "" {
-				textChars += len(td.Text)
-				if onText != nil {
-					onText(td.Text)
-				}
+			if td, ok := ev.Delta.AsAny().(anthropic.TextDelta); ok {
+				text.write(td.Text)
 			}
 		case anthropic.MessageDeltaEvent:
 			if ev.Delta.StopReason != "" {
@@ -432,7 +386,7 @@ func (c *Claude) read(ctx context.Context, stream interface {
 	if isAPI && apiErr.Response != nil && apiErr.StatusCode >= 400 {
 		return Result{}, nil, apiErr // the request itself was refused
 	}
-	if err != nil && !isAPI && stop == "" && textChars == 0 {
+	if err != nil && !isAPI && stop == "" && !started {
 		// Nothing arrived: the host was not reached, or the connection broke
 		// before the first event.
 		log.Printf("llm[%s]: request failed: %v", c.logName(), err)
@@ -446,15 +400,15 @@ func (c *Claude) read(ctx context.Context, stream interface {
 			log.Printf("llm[%s]: error in stream: %s", c.logName(), msg)
 			return Result{Code: "upstream", Message: ClaudeProvider + " error: " + msg}, nil, nil
 		}
-		log.Printf("llm[%s]: stream cut after %d chars: %v", c.logName(), textChars, err)
+		log.Printf("llm[%s]: stream cut after %d chars: %v", c.logName(), text.chars, err)
 		return Result{Code: "stream-cut", Message: "The answer was cut off. Try again."}, nil, nil
 	}
 	switch stop {
 	case anthropic.StopReasonMaxTokens:
-		log.Printf("llm[%s]: stopped at the token limit after %d chars", c.logName(), textChars)
+		log.Printf("llm[%s]: stopped at the token limit after %d chars", c.logName(), text.chars)
 		return Result{Code: "truncated", Message: "The answer hit the length limit and was cut off. Try again."}, nil, nil
 	case anthropic.StopReasonModelContextWindowExceeded:
-		log.Printf("llm[%s]: stopped at the context window limit after %d chars", c.logName(), textChars)
+		log.Printf("llm[%s]: stopped at the context window limit after %d chars", c.logName(), text.chars)
 		return Result{Code: "truncated", Message: "The request was too long for the model."}, nil, nil
 	case anthropic.StopReasonRefusal:
 		log.Printf("llm[%s]: declined (category %q): %s", c.logName(), details.Category, details.Explanation)
@@ -480,7 +434,7 @@ func (c *Claude) read(ctx context.Context, stream interface {
 		log.Printf("llm[%s]: unexpected stop reason %q", c.logName(), stop)
 		return Result{Code: "upstream", Message: ClaudeProvider + " stopped unexpectedly (" + string(stop) + "). Try again."}, nil, nil
 	}
-	if textChars == 0 && priorText == 0 {
+	if text.chars == 0 {
 		log.Printf("llm[%s]: empty answer (stop %q)", c.logName(), stop)
 		return Result{Code: "empty-stream"}, nil, nil
 	}

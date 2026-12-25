@@ -18,8 +18,6 @@ import (
 var (
 	//go:embed icon.png
 	iconRegular []byte
-	//go:embed icon-template.png
-	iconTemplate []byte
 
 	// Exact-size pixmaps for the Linux StatusNotifier host. Supplying these
 	// avoids scaling one large raster down to a fuzzy 16/22 px tray glyph.
@@ -128,12 +126,7 @@ func pickerSections(c Controller) []section {
 
 // thinking is the part of an LLM entry's label that names its thinking effort,
 // read from internal/config so the menu cannot drift from what is sent.
-func thinking(effort string) string {
-	if effort == "none" {
-		return "thinking off"
-	}
-	return "thinking " + effort
-}
+func thinking(effort string) string { return "thinking " + effort }
 
 // providerLabel is the menu text for one entry: the provider plus the model it
 // will use, so the picker says which model answers, not just which company.

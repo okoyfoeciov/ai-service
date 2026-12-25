@@ -241,3 +241,27 @@ func TestScreenshotStoreRefusesWhenFullInsteadOfEvicting(t *testing.T) {
 		t.Fatalf("first screenshot was evicted: %v %+v", err, imgs)
 	}
 }
+
+// The capture's own deadline gets an answer; a client that left gets none, even
+// when the deadline passed too.
+func TestScreenshotTimeoutIsAnswered(t *testing.T) {
+	old := capturePortalURI
+	capturePortalURI = func(context.Context) (string, error) { return "", context.DeadlineExceeded }
+	t.Cleanup(func() { capturePortalURI = old })
+	post := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/screenshot", strings.NewReader("{}"))
+		req.Host = "127.0.0.1:8770"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		(&Server{}).ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post(context.Background()); rec.Code != http.StatusGatewayTimeout || !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Errorf("status %d body %q", rec.Code, rec.Body.String())
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if rec := post(gone); rec.Body.Len() != 0 {
+		t.Errorf("client gone: status %d body %q", rec.Code, rec.Body.String())
+	}
+}

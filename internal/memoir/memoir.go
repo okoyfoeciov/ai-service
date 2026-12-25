@@ -95,7 +95,10 @@ type Turn struct {
 	Answer   string `json:"answer"`
 }
 
-// UTF16Len counts s the way JavaScript's String.length does.
+// UTF16Len counts s in UTF-16 code units: JavaScript's String.length, which is
+// what the clients measure their caps in. len(s) counts UTF-8 bytes, which turns
+// a 12000-character entry of curly quotes into 36000. A rune with no UTF-16 form
+// counts as 1 (invalid UTF-8 already decodes to U+FFFD).
 func UTF16Len(s string) int {
 	n := 0
 	for _, r := range s {
@@ -346,10 +349,14 @@ func TryParseCheckResult(raw string) *CheckResult {
 	if out := parseCheck(text); out != nil {
 		return out
 	}
-	fb, lb := strings.Index(text, "{"), strings.LastIndex(text, "}")
-	if fb != -1 && lb > fb {
-		if out := parseCheck(text[fb : lb+1]); out != nil {
-			return out
+	// The fenced text first, so a brace after the fence does no harm; then raw,
+	// because an entry with ``` in it ends stripFences too early.
+	for _, s := range []string{text, raw} {
+		fb, lb := strings.Index(s, "{"), strings.LastIndex(s, "}")
+		if fb != -1 && lb > fb {
+			if out := parseCheck(s[fb : lb+1]); out != nil {
+				return out
+			}
 		}
 	}
 	return nil
@@ -357,37 +364,18 @@ func TryParseCheckResult(raw string) *CheckResult {
 
 func parseCheck(s string) *CheckResult {
 	var j struct {
-		Corrected string       `json:"corrected"`
+		Corrected *string      `json:"corrected"`
 		Issues    []CheckIssue `json:"issues"`
 	}
-	if err := json.Unmarshal([]byte(s), &j); err != nil {
-		return nil
-	}
-	// json.Unmarshal already fails on a non-string `corrected`, but it takes a
-	// missing or null one as "". Refuse those too: without `corrected` the reply
-	// is not a check result (an unrelated shape, an error envelope).
-	if !jsonHasString(s, "corrected") {
+	// A missing or null `corrected` is refused too: the reply is then not a check
+	// result (an unrelated shape, an error envelope).
+	if err := json.Unmarshal([]byte(s), &j); err != nil || j.Corrected == nil {
 		return nil
 	}
 	if j.Issues == nil {
 		j.Issues = []CheckIssue{}
 	}
-	return &CheckResult{Corrected: j.Corrected, Issues: j.Issues}
-}
-
-// jsonHasString reports whether the top-level object carries a string value
-// under key (present-but-null and wrong-type both fail).
-func jsonHasString(s, key string) bool {
-	var m map[string]any
-	if err := json.Unmarshal([]byte(s), &m); err != nil {
-		return false
-	}
-	v, ok := m[key]
-	if !ok {
-		return false
-	}
-	_, ok = v.(string)
-	return ok
+	return &CheckResult{Corrected: *j.Corrected, Issues: j.Issues}
 }
 
 // placeholderRe matches a reply that is only a placeholder ("<same as input>",

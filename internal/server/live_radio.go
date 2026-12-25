@@ -5,6 +5,7 @@ import (
 	"errors"
 	"hash/maphash"
 	"io"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -24,9 +25,9 @@ const (
 	// How far into a new connection to look for the join before calling it a
 	// gap: more frames than the burst it starts with.
 	spliceSearch = 250
-)
 
-var liveBackoffMax = 8 * time.Second
+	liveBackoffMax = 8 * time.Second
+)
 
 // pullStation copies the station's MP3 frames to w until ctx ends, across
 // reconnects. The station's servers send every listener the same encoded
@@ -36,7 +37,8 @@ var liveBackoffMax = 8 * time.Second
 func pullStation(ctx context.Context, url string, w io.Writer, out *liveOut, stats *liveStats) {
 	sp := &splicer{seed: maphash.MakeSeed(), out: w}
 	client := &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 8 * time.Second, TLSHandshakeTimeout: 8 * time.Second,
+		Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
+		ResponseHeaderTimeout: 8 * time.Second, TLSHandshakeTimeout: 8 * time.Second,
 	}}
 	defer client.CloseIdleConnections()
 	up := false

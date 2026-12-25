@@ -240,6 +240,16 @@ type deepgramLiveMessage struct {
 	} `json:"channel"`
 }
 
+// Nothing from Deepgram for liveDead: the line is dead and never said so. It
+// answers about every second while sound flows, but never a KeepAlive, and a
+// dead line takes those too. So a KeepAlive only puts the verdict off, and the
+// first sound after a silence must be answered within liveAnswer.
+var (
+	liveDead      = 30 * time.Second
+	liveKeepAlive = 4 * time.Second
+	liveAnswer    = 5 * time.Second
+)
+
 // liveDeepgram: Nova-3, final and interim results. Measured on 10 minutes of NPR
 // (2026-12-22, 1,261 words): Deepgram closes a span at least every ~5 s even
 // when nobody pauses, and with endpointing=10 every word was final within
@@ -275,6 +285,8 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 	defer conn.CloseNow()
 	conn.SetReadLimit(1 << 20)
 
+	dead := time.AfterFunc(liveDead, cancel)
+	defer dead.Stop()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
@@ -285,9 +297,10 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 			}
 			stats.sttBytes.Add(int64(len(chunk)))
 			pos += int64(len(chunk))
+			waited := false
 			for {
 				// The station is silent (a reconnect): keep the line open.
-				quiet, stop := context.WithTimeout(ctx, 4*time.Second)
+				quiet, stop := context.WithTimeout(ctx, liveKeepAlive)
 				at, next, err := ring.read(quiet, pos, liveSTTBPS/10)
 				stop()
 				if ctx.Err() != nil {
@@ -297,10 +310,15 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 					if conn.Write(ctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`)) != nil {
 						return
 					}
+					dead.Reset(liveDead)
+					waited = true
 					continue
 				}
 				if at != pos {
 					return // it fell out of the ring: reconnect, or the clock would be off
+				}
+				if waited {
+					dead.Reset(liveAnswer)
 				}
 				chunk = next
 				break
@@ -308,15 +326,12 @@ func (s *Server) liveDeepgram(ctx context.Context, ring *pcmRing, from int64, st
 		}
 	}()
 	defer func() { cancel(); <-sent }()
-	// A dead line that never says so: Deepgram answers about every second
-	// while audio flows, and the KeepAlives above cover a silent station.
 	for {
-		readCtx, stop := context.WithTimeout(ctx, 30*time.Second)
-		typ, data, err := conn.Read(readCtx)
-		stop()
+		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			return err
 		}
+		dead.Reset(liveDead)
 		var m deepgramLiveMessage
 		if typ != websocket.MessageText || json.Unmarshal(data, &m) != nil ||
 			m.Type != "Results" || len(m.Channel.Alternatives) == 0 {

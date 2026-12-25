@@ -1,15 +1,14 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -158,16 +157,7 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 	conn.SetReadLimit(1 << 20)
 
 	pr, pw := io.Pipe()
-	cmd := exec.CommandContext(ctx, "ffmpeg",
-		"-hide_banner", "-loglevel", "error",
-		"-i", "pipe:0",
-		"-vn", "-ac", fmt.Sprint(streamChannels), "-ar", fmt.Sprint(streamSampleRate),
-		"-f", "s16le", "-c:a", "pcm_s16le", "pipe:1",
-	)
-	cmd.Stdin = body
-	cmd.Stdout = pw
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd, stderr := pcmDecoder(ctx, body, pw)
 	cmdDone := make(chan error, 1)
 	go func() {
 		err := cmd.Run()
@@ -221,7 +211,8 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 	if words {
 		timings = make([]streamWord, 0)
 	}
-	var readErr error
+	complete := false // Metadata came: Deepgram has sent all it had
+	var readErr error // never nil after the loop: only an error ends it
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
@@ -234,6 +225,9 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 		var msg deepgramMessage
 		if json.Unmarshal(data, &msg) != nil {
 			continue
+		}
+		if msg.Type == "Metadata" {
+			complete = true
 		}
 		if msg.Type != "Results" || !msg.IsFinal || len(msg.Channel.Alternatives) == 0 {
 			continue
@@ -253,26 +247,33 @@ func (s *Server) streamDeepgram(w http.ResponseWriter, r *http.Request, body *ca
 		jsonError(w, "recording too long", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if cmdErr != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = cmdErr.Error()
+	// The connection first: a failed write kills ffmpeg. When ffmpeg fails by
+	// itself, sendErr is its error, handed on by the pipe.
+	if sendErr != nil && !errors.Is(sendErr, cmdErr) {
+		detail := sendErr.Error()
+		if websocket.CloseStatus(readErr) != -1 {
+			detail = readErr.Error()
 		}
-		jsonErrorDetail(w, "could not stream the recording to Deepgram", http.StatusBadGateway,
-			stderrTail(fmt.Errorf("ffmpeg: %v: %s", cmdErr, detail)))
+		jsonErrorDetail(w, "could not stream the recording to Deepgram", http.StatusBadGateway, detail)
 		return
 	}
-	if sendErr != nil {
-		jsonErrorDetail(w, "could not stream the recording to Deepgram", http.StatusBadGateway, sendErr.Error())
+	if cmdErr != nil {
+		err := fmt.Errorf("ffmpeg: %v", cmdErr)
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			err = fmt.Errorf("%v: %s", err, detail)
+		}
+		jsonErrorDetail(w, "could not stream the recording to Deepgram", http.StatusBadGateway, stderrTail(err))
 		return
 	}
 	text := strings.Join(parts, " ")
 	if text == "" {
-		detail := "no final transcript"
-		if readErr != nil {
-			detail = readErr.Error()
-		}
-		jsonErrorDetail(w, "deepgram returned no transcript", http.StatusBadGateway, detail)
+		jsonErrorDetail(w, "deepgram returned no transcript", http.StatusBadGateway, readErr.Error())
+		return
+	}
+	// A connection that drops after CloseStream may have taken the last words
+	// with it: an answer without them would look whole.
+	if !complete && websocket.CloseStatus(readErr) != websocket.StatusNormalClosure {
+		jsonErrorDetail(w, "deepgram closed before the end of the transcript", http.StatusBadGateway, readErr.Error())
 		return
 	}
 	answer := map[string]any{"text": text}

@@ -12,7 +12,7 @@ import (
 	"ai-service/internal/llm"
 )
 
-// Screenshots are transient Ask context. The extension holds only an id and a
+// Screenshots are transient Ask context. The client holds only an id and a
 // small thumbnail; the bytes live here until the Ask card is dismissed or the
 // TTL expires. Nothing is written to disk by this store.
 var (

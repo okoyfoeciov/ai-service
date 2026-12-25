@@ -5,6 +5,11 @@ import (
 	"encoding/json"
 )
 
+// maxToolRounds bounds the client-tool loop. The Ask handler has its own
+// four-search cap; this is the outer backstop for a model that keeps calling
+// show_images or another tool.
+const maxToolRounds = 8
+
 // ToolDef is one client tool offered to the model. Schema is the JSON Schema
 // object (type, properties, required, additionalProperties). Each provider
 // translates the same definition into its own wire shape.
@@ -24,7 +29,7 @@ type ToolImage struct {
 
 // ToolResult is what the backend returns to the model after it executes a tool.
 // Images is used only by providers whose native tool result accepts image
-// blocks (Claude); the OpenAI-compatible clients send Text only.
+// blocks (Claude); the Responses client sends Text only.
 type ToolResult struct {
 	Text    string
 	Images  []ToolImage
@@ -36,9 +41,14 @@ type ToolResult struct {
 // downloading thumbnails that the other providers would discard.
 type ToolExecutor func(ctx context.Context, name string, input json.RawMessage, includeImages bool) ToolResult
 
-// ToolStreamer is a Streamer that supports a native client-tool loop. The
-// client defines the tools, executes them through exec, and sends the results
-// back to the model until it answers or the loop budget runs out.
+// ToolStreamer is what /api/ask needs from a model client: Claude and Responses
+// both satisfy it. The images follow the prompt in the same user message, in
+// slice order, which is the order the reader captured them. The client offers
+// tools to the model, runs each call through exec, and sends the results back
+// until the model answers or the loop budget runs out; nil tools and exec mean
+// no client tools. onSearch(true) says a server-side web search or fetch
+// started, onSearch(false) that its results arrived and the model is working on
+// the answer. onText and onSearch may be nil.
 type ToolStreamer interface {
 	StreamWithTools(ctx context.Context, prompt string, images []Image, tools []ToolDef, exec ToolExecutor, onText func(string), onSearch func(bool)) Result
 }

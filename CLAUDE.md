@@ -1,10 +1,13 @@
 # ai-service — project notes
 
-One Go binary on `127.0.0.1:8770` (JSON and SSE). It serves three clients: the
+One Go binary on `127.0.0.1:8770` (JSON and SSE, and binary frames on
+`/api/live`). It serves three clients: the
 comart Chrome extension (`~/comart/chrome`: explanations and
 pronunciations), comart's desktop app (`~/comart`: transcription through
-`POST /api/transcribe/stream`, the writing check, Ask and screenshots) and
-Cairn's Memoir tab (`~/cairn`).
+`POST /api/transcribe/stream`, live captions through `POST /api/live`,
+explanations, pronunciations, the writing check, Ask and screenshots) and
+Cairn (`~/cairn`: its Memoir tab, and its EPUB reader's explanations and
+pronunciations).
 `README.md` is the full guide: install, service
 management, configuration, security model and models.
 
@@ -48,8 +51,8 @@ returning `first_word_ms` / `last_word_ms`, which comart trims the microphone
 clip's lead-in and lead-out to)
 or Deepgram's
 `wss://api.deepgram.com/v1/listen` (`model=nova-3`, `language=en`, which is
-Deepgram's cheaper Nova-3 Monolingual tier). With `?words=1` (comart's
-listening card), either provider also returns every word as
+Deepgram's cheaper Nova-3 Monolingual tier). With `?words=1` (comart
+sends it on every take), either provider also returns every word as
 `{text, start_ms, end_ms}`. comart's desktop app streams
 straight to that route as one chunked HTTP/1.1 `POST` per take; its recorder
 window hands its MediaRecorder chunks to its Electron main process over IPC,
@@ -76,7 +79,8 @@ ask and Memoir routes follow the same pattern in `resolveAsk`/`newAskLLMs` and
 
 Every `/api/explain` request logs provider, model, status, outcome, item count,
 pronunciation lookups and duration; `/api/ask` logs provider, model, status,
-outcome, item, context and earlier-round counts; `/api/memoir/check` logs
+outcome, item, context, earlier-round and screenshot counts, and duration;
+`/api/live` logs one line when a session ends; `/api/memoir/check` logs
 provider, model, status, outcome, issue count, conversation turns (when sent) and duration. Tray switches log
 `transcribe provider: … (tray)` / `live provider: … (tray)` / `explain provider: … (tray)` /
 `ask provider: … (tray)` / `memoir provider: … (tray)`.
@@ -88,17 +92,17 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   Chrome extension (read `~/comart/chrome/CLAUDE.md` and
   `~/comart/chrome/NOTES.md` first), comart's desktop app (`~/comart`;
   its card's code is in `app/comart/`, its notes in `app/comart/NOTES.md`) or
-  Cairn's Memoir tab (`~/cairn`, client code in `src/memoir.ts`). The one native
-  UI is the provider pickers, kept for
-  future transcribe, explain and ask providers and shown only when a route has
-  more than one configured (`internal/tray`).
+  Cairn (`~/cairn`: the Memoir tab in `src/memoir.ts`, the EPUB reader's
+  explanations in `src/explain-thread.ts`). The one native UI is the provider
+  pickers, one per route, shown only when that route has more than one provider
+  configured (`internal/tray`).
 - **`GET /` is one line of `text/plain`**, on purpose. `install.sh`'s health
   check and comart's README use `http://127.0.0.1:8770/`, and a 404 at the
   root of a host that is plainly answering reads as a broken deploy. Keep it one
   line. Do not grow it into a status page.
 - **Do not add a served template, a static directory or an `embed` for one.** A
   served copy of a client would have to be kept in step with the real one by
-  hand. The tray's two icons are embedded in the binary and never served over
+  hand. The tray's icons are embedded in the binary and never served over
   HTTP, which is not an exception to this rule.
 - **Keep the comart client API stable.** comart uses its routes with no CORS
   and no auth. Its `/api/ask` answers a spoken question over passages the
@@ -130,7 +134,7 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   unit must keep the Screenshots directory in `ReadWritePaths=` or the PNG is
   left on disk. Memoir's
   `/api/memoir/check` and comart's streaming transcription route
-  (`POST /api/transcribe/stream`; AssemblyAI live, buffered for others) and its
+  (`POST /api/transcribe/stream`; live on both providers) and its
   live captions (`POST /api/live`, 2026-12-22: `live.go`, `live_radio.go`,
   `live_stt.go`, `live_assemblyai.go`; the PC's sound, 2026-12-23: `live_pc.go`) are
   the deliberate additions. Change a route only together with the client that
@@ -153,12 +157,12 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   `internal/server/server.go`) and the Content-Type rule on the billed routes
   keep web pages out. Do not weaken them.
 - Models and thinking depth are fixed in `internal/config`, not environment
-  settings: Claude effort `medium`, OpenRouter explain `reasoning.effort: low`
+  settings (except `MEMOIR_MODEL`, the model of Memoir's Claude choice): Claude effort `medium`, OpenRouter explain `reasoning.effort: low`
   (GPT-6.2 Sol), OpenRouter ask
   `reasoning.effort: medium` (GPT-6.2 Sol), OpenRouter Memoir
   `reasoning.effort: low` (GPT-6.1 Terra), and Claude
-  ask with or without the basic direct web search and fetch tools (max 2 of
-  each when on).
+  ask always with the basic direct web search and fetch tools (max 2 of
+  each).
 - `internal/prompt/part1.txt`, `part2.txt`, `task.txt` and
   `internal/memoir/check.txt` are product prompts. `TestPromptParity` pins
   `check.txt` by hash. Do not edit it in passing.

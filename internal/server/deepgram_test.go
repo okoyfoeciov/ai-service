@@ -148,7 +148,6 @@ func fakeDeepgram(t *testing.T, early, late []string) (*Server, *deepgramFake) {
 			DeepgramAPIKey:     "dg-key",
 			TranscribeProvider: config.ProviderDeepgram,
 		},
-		httpShort: upstream.Client(),
 	}, f
 }
 
@@ -217,7 +216,7 @@ func TestTranscribeStreamDeepgram(t *testing.T) {
 // microphone trim is as it was), and nothing of the words or the text reaches
 // the log.
 func TestTranscribeStreamDeepgramWordsShapeAndLog(t *testing.T) {
-	logs := &lockedBuffer{}
+	logs := &syncBuffer{}
 	prevLog := log.Writer()
 	log.SetOutput(logs)
 	t.Cleanup(func() { log.SetOutput(prevLog) })

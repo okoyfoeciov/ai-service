@@ -2,8 +2,8 @@
 # install.sh — build ai-service and keep it running on this machine.
 #
 # ai-service is the localhost LLM backend (127.0.0.1:8770) for comart (its
-# Chrome extension and its desktop app) and Cairn's Memoir tab. Nothing fronts
-# the server, so loopback is the trust boundary.
+# Chrome extension and its desktop app) and Cairn. Nothing fronts the server, so
+# loopback is the trust boundary.
 #
 # Supported hosts, and the service each one gets:
 #   macOS  launchd LaunchAgent  ~/Library/LaunchAgents/com.ai-service.backend.plist
@@ -107,8 +107,8 @@ say "[b] go $(go env GOVERSION 2>/dev/null || echo missing)"
 NEW_BIN="$HERE/bin/ai-service.new"   # macOS only: the build before it is signed
 # Linux's tray is pure D-Bus, so the binary stays static there. macOS needs
 # Cocoa through cgo for the menu-bar item, which needs the Xcode command-line
-# tools (clang). The tray is always compiled in; it appears when either route
-# has more than one provider configured.
+# tools (clang). The tray is always compiled in; it appears when any route has
+# more than one provider configured.
 if [ "$DRY_RUN" = 1 ]; then
   say "[c] dry run — skipping go build"
 else
@@ -197,19 +197,21 @@ file_mode() {  # octal permission bits of a file, on either OS
 }
 # ask_secret <prompt>: read one hidden value from the user and print it on stdout.
 # macOS: a hidden osascript dialog. Linux: a hidden zenity dialog when there is a
-# display, else a hidden read from the terminal. Returns non-zero on cancel.
+# display, else a hidden read from the terminal. Returns 1 on cancel or when a
+# dialog fails to open, and 2 (Linux only) when there is neither a display nor a
+# terminal to ask on.
 ask_secret() {
   if [ "$OS" = Darwin ]; then
     osascript -e "text returned of (display dialog \"$1\" with title \"ai-service install\" default answer \"\" with hidden answer)" 2>/dev/null
   elif command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     zenity --entry --hide-text --title="ai-service install" --text="$1" 2>/dev/null
-  elif [ -r /dev/tty ]; then
+  elif { : </dev/tty; } 2>/dev/null; then   # opens only with a real terminal
     local v
     IFS= read -rs -p "$1: " v </dev/tty || return 1
     printf '\n' >/dev/tty
     printf '%s' "$v"
   else
-    return 1
+    return 2
   fi
 }
 # env_set <KEY>: is KEY= followed by a real value in ai-service.env? (Quotes
@@ -217,12 +219,18 @@ ask_secret() {
 env_set() { grep -qE "^$1=[\"']?[^\"'[:space:]#]" "$ENVFILE"; }
 
 # ask_key <KEY> <purpose> [allow-empty]: ask for one key in a hidden prompt and
-# write it into ai-service.env. Cancelling, an empty value (unless allow-empty is
-# 1, which returns 1 instead) or a value with a space, quote, backslash, $ or
-# backtick stops the whole script.
+# write it into ai-service.env. With allow-empty 1, an empty value, or no way to
+# ask, returns 1 and leaves the file alone. Without it, either one stops the whole
+# script; so does cancelling, or a value with a space, quote, backslash, $ or
+# backtick, whatever allow-empty says.
 ask_key() {
-  local key="$1" purpose="$2" allow_empty="${3:-0}" val
-  val=$(ask_secret "Enter $key (used for: $purpose)") || { echo "cancelled"; exit 1; }
+  local key="$1" purpose="$2" allow_empty="${3:-0}" val rc=0
+  val=$(ask_secret "Enter $key (used for: $purpose)") || rc=$?
+  if [ "$rc" = 2 ]; then
+    [ "$allow_empty" = 1 ] && return 1
+    echo "cannot ask for $key: no display and no terminal"; exit 1
+  fi
+  [ "$rc" = 0 ] || { echo "cancelled"; exit 1; }
   # Trim surrounding whitespace a paste may carry.
   val="${val#"${val%%[![:space:]]*}"}"
   val="${val%"${val##*[![:space:]]}"}"
@@ -259,12 +267,12 @@ ask_key() {
   echo "saved $key"
 }
 
-# /api/transcribe/stream runs on ASSEMBLYAI_API_KEY and/or DEEPGRAM_API_KEY.
-# /api/explain takes OPENROUTER_API_KEY and/or CLAUDE_API_KEY; /api/ask takes
+# /api/transcribe/stream and /api/live run on ASSEMBLYAI_API_KEY and/or
+# DEEPGRAM_API_KEY. /api/explain takes OPENROUTER_API_KEY and/or CLAUDE_API_KEY; /api/ask takes
 # ASK_CLAUDE_API_KEY and/or ASK_OPENROUTER_API_KEY, plus the optional
 # BRAVE_SEARCH_API_KEY for image tools; Memoir takes MEMOIR_OPENROUTER_API_KEY
 # and/or MEMOIR_CLAUDE_API_KEY.
-# The blocks below handle all four routes.
+# The blocks below handle them all.
 if [ "$DRY_RUN" = 1 ]; then
   # A dry run does not open ai-service.env at all — not even grep -q.
   if [ -f "$ENVFILE" ]; then
@@ -298,14 +306,13 @@ else
   if ! env_set ASSEMBLYAI_API_KEY && ! env_set DEEPGRAM_API_KEY; then
     ask_key ASSEMBLYAI_API_KEY "microphone transcription via AssemblyAI Universal-3.6 Pro. Leave it empty to use Deepgram instead" 1 ||
       ask_key DEEPGRAM_API_KEY "microphone transcription via Deepgram Nova-3"
+  elif ! env_set ASSEMBLYAI_API_KEY; then
+    ask_key ASSEMBLYAI_API_KEY "microphone transcription via AssemblyAI Universal-3.6 Pro. Leave it empty to skip" 1 ||
+      say "[d] ai-service.env: ASSEMBLYAI_API_KEY left empty — /api/transcribe/stream stays on Deepgram"
   fi
   if ! env_set DEEPGRAM_API_KEY; then
     ask_key DEEPGRAM_API_KEY "microphone transcription via Deepgram Nova-3. Leave it empty to skip" 1 ||
       say "[d] ai-service.env: DEEPGRAM_API_KEY left empty — /api/transcribe/stream stays on AssemblyAI"
-  fi
-  if ! env_set ASSEMBLYAI_API_KEY; then
-    ask_key ASSEMBLYAI_API_KEY "microphone transcription via AssemblyAI Universal-3.6 Pro. Leave it empty to skip" 1 ||
-      say "[d] ai-service.env: ASSEMBLYAI_API_KEY left empty — /api/transcribe/stream stays on Deepgram"
   fi
   # Both live providers decode MediaRecorder WebM/MP4 to PCM with ffmpeg.
   if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -319,54 +326,29 @@ else
   else
     say "[d] ai-service.env: DEEPGRAM_API_KEY is set — /api/transcribe/stream runs on Deepgram Nova-3"
   fi
-  # Each explain key adds one choice (OPENROUTER_API_KEY is GPT-6.2 Sol). The
-  # start order matches resolveExplain: Claude, then OpenRouter's GPT-6.2 Sol.
-  explain_choices=0
-  explain_start_name=""
-  if env_set CLAUDE_API_KEY; then
-    explain_choices=$((explain_choices + 1))
-    explain_start_name="the Claude Platform"
-  fi
-  if env_set OPENROUTER_API_KEY; then
-    explain_choices=$((explain_choices + 1))
-    if [ -z "$explain_start_name" ]; then
-      explain_start_name="OpenRouter GPT-6.2 Sol"
-    fi
-  fi
-  if [ "$explain_choices" -ge 2 ]; then
-    say "[d] ai-service.env: /api/explain has $explain_choices choices — the tray picker chooses (starts on $explain_start_name)"
-    if ! env_set CLAUDE_API_KEY; then
-      say "[d] add CLAUDE_API_KEY by hand to add the Claude choice"
-    fi
-  elif [ "$explain_choices" -eq 1 ]; then
+  # Each explain key adds one choice (OPENROUTER_API_KEY is GPT-6.2 Sol). With
+  # both, the service starts on Claude (resolveExplain's order).
+  if env_set CLAUDE_API_KEY && env_set OPENROUTER_API_KEY; then
+    say "[d] ai-service.env: CLAUDE_API_KEY and OPENROUTER_API_KEY are set — /api/explain uses the tray picker (starts on the Claude Platform)"
+  elif env_set CLAUDE_API_KEY; then
     say "[d] ai-service.env: CLAUDE_API_KEY is set — /api/explain runs on the Claude Platform"
     say "[d] add OPENROUTER_API_KEY by hand to add the GPT-6.2 Sol choice and the explain picker"
+  elif env_set OPENROUTER_API_KEY; then
+    say "[d] ai-service.env: OPENROUTER_API_KEY is set — /api/explain runs on OpenRouter GPT-6.2 Sol"
+    say "[d] add CLAUDE_API_KEY by hand to add the Claude choice and the explain picker"
   else
     # None: ask for OpenRouter first, and an empty answer there means Claude.
     ask_key OPENROUTER_API_KEY "word explanations via OpenRouter (GPT-6.2 Sol). Leave it empty to use a Claude key instead" 1 ||
       ask_key CLAUDE_API_KEY "word explanations via the Claude Platform"
   fi
-  ask_count=0
-  ask_start=""
-  for ask_key_name in ASK_CLAUDE_API_KEY ASK_OPENROUTER_API_KEY; do
-    if env_set "$ask_key_name"; then
-      ask_count=$((ask_count + 1))
-      if [ -z "$ask_start" ]; then
-        ask_start="$ask_key_name"
-      fi
-    fi
-  done
-  case "$ask_start" in
-    ASK_CLAUDE_API_KEY) ask_start_name="the Claude Platform (search + fetch)" ;;
-    ASK_OPENROUTER_API_KEY) ask_start_name="OpenRouter GPT-6.2 Sol (search + fetch)" ;;
-    *) ask_start_name="" ;;
-  esac
-  if [ "$ask_count" -ge 2 ]; then
-    say "[d] ai-service.env: $ask_count ask keys are set — /api/ask uses the tray picker (starts on $ask_start_name)"
-    say "[d] add any missing ASK_* key by hand to add that provider"
-  elif [ "$ask_count" -eq 1 ]; then
-    say "[d] ai-service.env: $ask_start is set — /api/ask runs on $ask_start_name"
-    say "[d] add another ASK_* key by hand to add that provider"
+  if env_set ASK_CLAUDE_API_KEY && env_set ASK_OPENROUTER_API_KEY; then
+    say "[d] ai-service.env: ASK_CLAUDE_API_KEY and ASK_OPENROUTER_API_KEY are set — /api/ask uses the tray picker (starts on the Claude Platform)"
+  elif env_set ASK_CLAUDE_API_KEY; then
+    say "[d] ai-service.env: ASK_CLAUDE_API_KEY is set — /api/ask runs on the Claude Platform (search + fetch)"
+    say "[d] add ASK_OPENROUTER_API_KEY by hand to add the GPT-6.2 Sol choice and the ask picker"
+  elif env_set ASK_OPENROUTER_API_KEY; then
+    say "[d] ai-service.env: ASK_OPENROUTER_API_KEY is set — /api/ask runs on OpenRouter GPT-6.2 Sol (search + fetch)"
+    say "[d] add ASK_CLAUDE_API_KEY by hand to add the Claude choice and the ask picker"
   else
     # None: ask for Claude first, then OpenRouter. All empty leaves /api/ask
     # unconfigured; the handler names the missing keys.

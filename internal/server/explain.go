@@ -1,10 +1,8 @@
 package server
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -24,30 +22,12 @@ func (s *Server) ExplainProviders() []string {
 
 // ExplainProvider returns the provider /api/explain is using now.
 func (s *Server) ExplainProvider() string {
-	if v, ok := s.explainProvider.Load().(string); ok && v != "" {
-		return v
-	}
-	// A Server built by hand in a test has no atomic value; fall back to the
-	// configuration it was given.
-	return s.cfg.ExplainProvider
+	return currentProvider(&s.explainProvider, s.cfg.ExplainProvider)
 }
 
-// SetExplainProvider switches /api/explain to provider. It reports false for a
-// provider that is not configured, so a stale saved selection or a bogus menu
-// click cannot route an explanation to a service without a key.
+// SetExplainProvider switches /api/explain to provider (see pickProvider).
 func (s *Server) SetExplainProvider(provider string) bool {
-	for _, enabled := range s.explainProviders {
-		if provider == enabled {
-			s.explainProvider.Store(provider)
-			return true
-		}
-	}
-	return false
-}
-
-// explainStreamer is the client for the currently selected provider.
-func (s *Server) explainStreamer() llm.Streamer {
-	return s.explainLLMs[s.ExplainProvider()]
+	return pickProvider(&s.explainProvider, s.explainProviders, provider)
 }
 
 // handleExplain streams a plain-English explanation of the chosen words as SSE.
@@ -55,7 +35,10 @@ func (s *Server) explainStreamer() llm.Streamer {
 // stays 200); `done` is always last.
 func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	// Resolve the tray choice once, so a switch mid-request cannot pair this
+	// request's log line with another provider's answer.
 	provider := s.ExplainProvider()
+	streamer := s.explainLLMs[provider]
 	model := s.cfg.ExplainModelFor(provider)
 	sw := &statusWriter{ResponseWriter: w}
 	w = sw
@@ -64,72 +47,31 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 	items := 0
 	prons := 0
 	defer func() {
-		providerName, modelName := provider, model
-		if providerName == "" {
-			providerName = "none"
-		}
-		if modelName == "" {
-			modelName = "-"
-		}
-		suffix := ""
-		if errMsg != "" {
-			errMsg = strings.ReplaceAll(errMsg, "\n", " ")
-			if len(errMsg) > 240 {
-				errMsg = errMsg[:240] + "…"
-			}
-			suffix = fmt.Sprintf(" error=%q", errMsg)
-		}
 		log.Printf("explain[%s]: model=%s status=%d outcome=%s items=%d prons=%d duration=%s%s",
-			providerName, modelName, sw.Status(), outcome, items, prons,
-			time.Since(start).Round(time.Millisecond), suffix)
+			cmp.Or(provider, "none"), cmp.Or(model, "-"), sw.Status(), outcome, items, prons,
+			time.Since(start).Round(time.Millisecond), logError(errMsg))
 	}()
 
 	if !requireType(w, r, "application/json", isJSON) {
 		outcome = "bad_content_type"
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
 	var body struct {
 		Text    string        `json:"text"`
 		Items   []prompt.Item `json:"items"`
 		History []string      `json:"history"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			outcome = "too_large"
-			jsonError(w, "Request too large.", http.StatusRequestEntityTooLarge)
-			return
-		}
-		outcome = "invalid_json"
-		jsonError(w, "Invalid JSON.", http.StatusBadRequest)
+	if failed := decodeJSON(w, r, &body); failed != "" {
+		outcome = failed
 		return
 	}
 	items = len(body.Items)
 
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream; charset=utf-8")
-	h.Set("Cache-Control", "no-store, no-transform")
-	h.Set("Connection", "keep-alive")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush() // open the stream now, not at the first event
-	}
-	send := func(event string, data any) {
-		b, _ := json.Marshal(data)
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
+	send := startSSE(sw)
 	defer send("done", map[string]any{})
 
 	ctx := r.Context()
 
-	streamer := s.explainStreamer()
 	if streamer == nil {
 		outcome = "no_provider"
 		errMsg = "Neither OPENROUTER_API_KEY nor CLAUDE_API_KEY is set."
@@ -171,9 +113,9 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The prompt's static rules come first and are the same on every request,
-	// so a client that marks them for caching (llm.PartsStreamer) can let the
-	// provider reuse them. Any other client gets the same text as one string.
+	// The prompt's static rules come first and are the same on every request, so
+	// a client that marks them for caching (llm.PartsStreamer: OpenRouter's) lets
+	// the provider reuse them. Claude gets the same text as one string.
 	parts := prompt.BuildParts(body.Text, body.Items, body.History, pronBundle)
 	onChunk := func(t string) {
 		send("chunk", map[string]any{"text": t})

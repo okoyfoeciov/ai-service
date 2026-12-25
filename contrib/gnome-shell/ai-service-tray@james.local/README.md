@@ -20,8 +20,10 @@ change `TARGET_ID` in `extension.js` too.
 
 ## Install
 
+From the repository root (the `install.sh` there is the service's own):
+
 ```sh
-./install.sh
+contrib/gnome-shell/install.sh
 ```
 
 This copies the extension to
@@ -32,5 +34,5 @@ code at login, so log out and back in once after installing.
 ## Uninstall
 
 ```sh
-./install.sh --uninstall
+contrib/gnome-shell/install.sh --uninstall
 ```

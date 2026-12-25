@@ -60,6 +60,17 @@ func TestParseCheck(t *testing.T) {
 	if out == nil || out.Corrected != "A B." {
 		t.Fatalf("fenced parse failed")
 	}
+	// Fenced, with a fence inside the entry too.
+	inner := strings.Replace(raw, "A B.", "I ran ```go test``` twice.", 1)
+	out = TryParseCheckResult("```json\n" + inner + "\n```")
+	if out == nil || out.Corrected != "I ran ```go test``` twice." || len(out.Issues) != 1 {
+		t.Fatalf("a fence inside the entry lost the check: %+v", out)
+	}
+	// Fenced with another tag, and a brace after the fence.
+	out = TryParseCheckResult("```JSON\n" + raw + "\n```\nnote {x}")
+	if out == nil || out.Corrected != "A B." {
+		t.Fatalf("a brace after the fence lost the check")
+	}
 	// Prose around the object.
 	out = TryParseCheckResult("here:\n" + raw + "\nthanks")
 	if out == nil || out.Corrected != "A B." {
@@ -68,6 +79,9 @@ func TestParseCheck(t *testing.T) {
 	// No corrected key: unusable, never served as a correction.
 	if TryParseCheckResult("{\"variants\":[]}") != nil {
 		t.Fatalf("check-shaped gate accepted an unrelated reply")
+	}
+	if TryParseCheckResult("{\"corrected\":null,\"issues\":[]}") != nil {
+		t.Fatalf("a null correction accepted")
 	}
 	if TryParseCheckResult("not json at all") != nil {
 		t.Fatalf("garbage accepted")
@@ -277,8 +291,20 @@ func TestFitConversation(t *testing.T) {
 	if UTF16Len(renderConversation(kept)) > 1000 {
 		t.Fatalf("rendered %d > 1000", UTF16Len(renderConversation(kept)))
 	}
-	// Surrogate pairs count 2.
-	if UTF16Len("a😀") != 3 {
-		t.Fatal("UTF16Len")
+}
+
+func TestUTF16Len(t *testing.T) {
+	for s, want := range map[string]int{
+		"":         0,
+		"abc":      3,
+		"’":        1, // 3 UTF-8 bytes, one UTF-16 unit
+		"é":        1,
+		"😀":        2, // outside the BMP: a surrogate pair in JS
+		"a’😀":      4,
+		"\xff\xfe": 2, // invalid UTF-8: one U+FFFD per byte
+	} {
+		if got := UTF16Len(s); got != want {
+			t.Errorf("UTF16Len(%q) = %d, want %d", s, got, want)
+		}
 	}
 }

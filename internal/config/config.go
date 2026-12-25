@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Providers that can serve /api/transcribe/stream, /api/explain, /api/ask and
-// /api/memoir/check. Each route may have every configured provider enabled at
+// Providers that can serve /api/transcribe/stream and /api/live (the first two),
+// and /api/explain, /api/ask and /api/memoir/check (the others). Each route may have every configured provider enabled at
 // once; the tray picker selects the active one.
 const (
 	ProviderAssemblyAI = "assemblyai"
@@ -108,9 +108,10 @@ type Config struct {
 }
 
 // Defaults for the fixed models, and the fixed thinking controls shared by the
-// routes. Models and thinking depth are deliberately not environment settings:
-// every start and every tray switch must answer with the same model and the
-// same reasoning depth.
+// routes. Models and thinking depth are deliberately not environment settings
+// (but for MEMOIR_MODEL, the model of Memoir's Claude choice): every start and
+// every tray switch must answer with the same model and the same reasoning
+// depth.
 const (
 	defaultOpenRouterExplainModel = "openai/gpt-6.2-sol"
 	defaultOpenRouterAskModel     = "openai/gpt-6.2-sol"
@@ -244,12 +245,8 @@ func Load() (Config, []string, error) {
 	if err := c.resolveTranscribe(); err != nil {
 		return c, nil, err
 	}
-	if err := c.resolveExplain(); err != nil {
-		return c, nil, err
-	}
-	if err := c.resolveAsk(); err != nil {
-		return c, nil, err
-	}
+	c.resolveExplain()
+	c.resolveAsk()
 	if err := c.resolveMemoir(); err != nil {
 		return c, nil, err
 	}
@@ -267,8 +264,9 @@ func Load() (Config, []string, error) {
 	return c, missing, nil
 }
 
-// resolveTranscribe collects the /api/transcribe/stream and /api/live providers. An empty
-// variable counts as unset, because .env.example ships empty lines.
+// resolveTranscribe collects the /api/transcribe/stream and /api/live
+// providers. An empty variable counts as unset, because .env.example ships
+// empty lines.
 func (c *Config) resolveTranscribe() error {
 	if c.AssemblyAIKey != "" {
 		c.TranscribeProviders = append(c.TranscribeProviders, ProviderAssemblyAI)
@@ -300,7 +298,7 @@ func (c *Config) resolveTranscribe() error {
 // for either old OpenRouter entry moves to GPT-6.2 Sol instead of falling back
 // to the first provider. RetiredExplainProviders does the same for a choice
 // saved for Kimi K3.1 Pro.
-func (c *Config) resolveExplain() error {
+func (c *Config) resolveExplain() {
 	if c.ClaudeAPIKey != "" {
 		c.ExplainProviders = append(c.ExplainProviders, ProviderClaude)
 	}
@@ -310,7 +308,6 @@ func (c *Config) resolveExplain() error {
 	if len(c.ExplainProviders) > 0 {
 		c.ExplainProvider = c.ExplainProviders[0]
 	}
-	return nil
 }
 
 // ExplainModelFor returns the fixed model id for provider.
@@ -327,7 +324,7 @@ func (c Config) ExplainModelFor(provider string) string {
 // resolveAsk collects the /api/ask providers. Every key may be set; the tray
 // picker then switches between them. An empty key counts as unset, because
 // .env.example ships empty lines. Models are fixed per provider.
-func (c *Config) resolveAsk() error {
+func (c *Config) resolveAsk() {
 	if c.AskClaudeAPIKey != "" {
 		c.AskProviders = append(c.AskProviders, ProviderClaude)
 	}
@@ -337,7 +334,6 @@ func (c *Config) resolveAsk() error {
 	if len(c.AskProviders) > 0 {
 		c.AskProvider = c.AskProviders[0]
 	}
-	return nil
 }
 
 // AskModelFor returns the fixed model id for provider.
@@ -351,28 +347,19 @@ func (c Config) AskModelFor(provider string) string {
 	return ""
 }
 
-// settleClaudeModel applies the default and check used by the Claude routes.
-// keyVar and modelVar name the environment variables in errors.
-func settleClaudeModel(model *string, keyVar, modelVar string) error {
-	if *model == "" {
-		*model = defaultClaudeModel
-	}
-	if !strings.HasPrefix(*model, "claude-") {
-		return fmt.Errorf("%s is set but %s=%q is not a Claude model id "+
-			"(they start with \"claude-\", for example %s). Delete the %s "+
-			"line to use the default", keyVar, modelVar, *model, defaultClaudeModel, modelVar)
-	}
-	return nil
-}
-
 // resolveMemoir collects the /api/memoir/check providers and settles the
 // Claude model. Both keys may be set; the tray picker then switches between
 // them. An empty key counts as unset, because .env.example ships empty lines.
 // MEMOIR_MODEL applies to the Claude choice only.
 func (c *Config) resolveMemoir() error {
 	if c.MemoirClaudeAPIKey != "" {
-		if err := settleClaudeModel(&c.MemoirModel, "MEMOIR_CLAUDE_API_KEY", "MEMOIR_MODEL"); err != nil {
-			return err
+		if c.MemoirModel == "" {
+			c.MemoirModel = defaultClaudeModel
+		}
+		if !strings.HasPrefix(c.MemoirModel, "claude-") {
+			return fmt.Errorf("MEMOIR_CLAUDE_API_KEY is set but MEMOIR_MODEL=%q is not a Claude model id "+
+				"(they start with \"claude-\", for example %s). Delete the MEMOIR_MODEL "+
+				"line to use the default", c.MemoirModel, defaultClaudeModel)
 		}
 		c.MemoirProviders = append(c.MemoirProviders, ProviderClaude)
 	}

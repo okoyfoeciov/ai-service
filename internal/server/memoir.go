@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -12,7 +13,7 @@ import (
 	"ai-service/internal/memoir"
 )
 
-// Memoir handlers for Cairn's Memoir tab and comart's mic card: proofread an
+// The Memoir handler, for Cairn's Memoir tab and comart's mic card: proofread an
 // entry (check). The limits and response shapes are the clients' contract;
 // keep them stable. Unparsed model text is never handed back as a correction.
 //
@@ -20,12 +21,6 @@ import (
 // result, so the handler collects the stream and responds once. The clients
 // are Server.memoirLLMs, separate from /api/explain's; the tray picker chooses
 // which one answers, and there is no per-request model choice.
-
-// utf16Len counts s in UTF-16 code units — JavaScript's String.length, which
-// is what Cairn measures its Memoir cap in. len(s) counts UTF-8 bytes, which
-// turns a 12000-character entry of curly quotes into 36000. A rune with no
-// UTF-16 form counts as 1 (invalid UTF-8 already decodes to U+FFFD).
-func utf16Len(s string) int { return memoir.UTF16Len(s) }
 
 // MemoirProviders returns the configured Memoir providers, in the order the
 // tray menu shows them. The slice is a copy.
@@ -35,25 +30,12 @@ func (s *Server) MemoirProviders() []string {
 
 // MemoirProvider returns the provider /api/memoir/check is using now.
 func (s *Server) MemoirProvider() string {
-	if v, ok := s.memoirProvider.Load().(string); ok && v != "" {
-		return v
-	}
-	// A Server built by hand in a test has no atomic value; fall back to the
-	// configuration it was given.
-	return s.cfg.MemoirProvider
+	return currentProvider(&s.memoirProvider, s.cfg.MemoirProvider)
 }
 
-// SetMemoirProvider switches /api/memoir/check to provider. It reports false
-// for a provider that is not configured, so a stale saved selection or a bogus
-// menu click cannot route a check to a service without a key.
+// SetMemoirProvider switches /api/memoir/check to provider (see pickProvider).
 func (s *Server) SetMemoirProvider(provider string) bool {
-	for _, enabled := range s.memoirProviders {
-		if provider == enabled {
-			s.memoirProvider.Store(provider)
-			return true
-		}
-	}
-	return false
+	return pickProvider(&s.memoirProvider, s.memoirProviders, provider)
 }
 
 // memoirComplete runs one prompt to completion, collecting streamed fragments.
@@ -83,13 +65,6 @@ func (s *Server) handleMemoirCheck(w http.ResponseWriter, r *http.Request) {
 	issueCount := 0
 	contextTurns, contextDropped := 0, 0
 	defer func() {
-		providerName, modelName := provider, model
-		if providerName == "" {
-			providerName = "none"
-		}
-		if modelName == "" {
-			modelName = "-"
-		}
 		ctx := ""
 		if contextTurns > 0 || contextDropped > 0 {
 			ctx = fmt.Sprintf(" context=%d", contextTurns)
@@ -98,7 +73,7 @@ func (s *Server) handleMemoirCheck(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		log.Printf("memoir[%s]: model=%s status=%d outcome=%s issues=%d%s duration=%s",
-			providerName, modelName, sw.Status(), outcome, issueCount, ctx, time.Since(start).Round(time.Millisecond))
+			cmp.Or(provider, "none"), cmp.Or(model, "-"), sw.Status(), outcome, issueCount, ctx, time.Since(start).Round(time.Millisecond))
 	}()
 
 	if !requireType(w, r, "application/json", isJSON) {
@@ -120,7 +95,7 @@ func (s *Server) handleMemoirCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"corrected": "", "issues": []memoir.CheckIssue{}, "raw": ""})
 		return
 	}
-	if utf16Len(body.Content) > memoir.CheckMaxChars {
+	if memoir.UTF16Len(body.Content) > memoir.CheckMaxChars {
 		outcome = "too_long"
 		jsonError(w, fmt.Sprintf("entry too long (max %d chars)", memoir.CheckMaxChars), http.StatusBadRequest)
 		return
@@ -135,6 +110,10 @@ func (s *Server) handleMemoirCheck(w http.ResponseWriter, r *http.Request) {
 	contextTurns, contextDropped = len(turns), dropped
 	rawText, res := memoirComplete(r, streamer, memoir.BuildCheckPromptInConversation(body.Content, turns))
 	if !res.OK {
+		if r.Context().Err() != nil {
+			outcome = "client_gone"
+			return
+		}
 		outcome = "upstream_error"
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": res.UserMessage(), "raw": rawText})
 		return

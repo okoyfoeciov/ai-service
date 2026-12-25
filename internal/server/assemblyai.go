@@ -50,8 +50,8 @@ func (r assemblyAIResponse) lastWordMS() (int, bool) {
 
 // streamWord is one entry of /api/transcribe/stream's "words" list, which a
 // caller gets only by asking with exactly ?words=1 (added 2026-12-13 for
-// comart's listening card, which loops one word or a phrase of the clip it
-// plays and needs to know where each word sits). start_ms and end_ms are in
+// comart's cards, which loop one word or a phrase of the clip they play and
+// need to know where each word sits). start_ms and end_ms are in
 // first_word_ms's time base: milliseconds from the first sample of the
 // recording as ffmpeg decoded it. Both providers fill it the same way
 // (Deepgram's words: appendDeepgramWords). A word the provider could not align

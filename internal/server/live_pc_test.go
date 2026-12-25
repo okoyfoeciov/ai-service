@@ -48,7 +48,8 @@ func (f *fakeInterims) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if typ != websocket.MessageBinary || silent(b) {
 			continue
 		}
-		for got += len(b); got >= (said+1)*step; said++ {
+		got += len(b)
+		for ; got >= (said+1)*step; said++ {
 			first := said / 2 * 2
 			words := []string{}
 			for i := first; i <= said; i++ {
@@ -307,7 +308,9 @@ func TestLivePCTakesBackAGuess(t *testing.T) {
 // AssemblyAI's guesses go out too.
 func TestLivePCAssemblyAI(t *testing.T) {
 	pcm, hears := hearing(t, config.ProviderAssemblyAI, &fakeAAI{t: t})
-	pcm.Write(bytes.Repeat([]byte{0, 32}, liveSTTBPS/2*6))
+	// Exactly 5 s: enough for a turn, and no more than liveReplay, or the start
+	// would depend on which goroutine is first.
+	pcm.Write(bytes.Repeat([]byte{0, 32}, liveReplay/2))
 	hears(`{"t":"interim","to":400,"words":[{"w":"secret","s":100,"e":400}]}`)
 }
 

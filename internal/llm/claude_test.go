@@ -3,9 +3,11 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,7 +192,7 @@ func TestClaudeReportsWebSearch(t *testing.T) {
 		MaxTokens: 100, Effort: "medium", WebSearch: true, WebSearchMaxUses: 2,
 	}, cs.Client())
 	var states []bool
-	res := c.StreamWithSearch(context.Background(), "latest news", nil, func(active bool) {
+	res := c.StreamWithTools(context.Background(), "latest news", nil, nil, nil, nil, func(active bool) {
 		states = append(states, active)
 	})
 	if !res.OK {
@@ -221,7 +223,7 @@ func TestClaudeReportsWebFetch(t *testing.T) {
 		WebFetch: true, WebFetchMaxUses: 2, WebFetchMaxContentTokens: 30000,
 	}, cs.Client())
 	var states []bool
-	res := c.StreamWithSearch(context.Background(), "read this page", nil, func(active bool) {
+	res := c.StreamWithTools(context.Background(), "read this page", nil, nil, nil, nil, func(active bool) {
 		states = append(states, active)
 	})
 	if !res.OK {
@@ -467,18 +469,19 @@ func TestClaudeUnreachableAndCancelled(t *testing.T) {
 }
 
 var _ Streamer = (*Claude)(nil)
+var _ ToolStreamer = (*Claude)(nil)
 var _ Streamer = (*Client)(nil)
 
 // The Claude client carries images as base64 image blocks after the text block.
-func TestClaudeStreamImagesUsesImageBlocks(t *testing.T) {
+func TestClaudeSendsImagesAsImageBlocks(t *testing.T) {
 	cs := newClaudeServer(t, []int{200}, claudeSSE(
 		evStart("claude-opus-5-5"), evText("I see it."), evStop("end_turn"), evMessageStop))
 	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5", MaxTokens: 100}, cs.Client())
 	var sb strings.Builder
-	res := c.StreamImages(context.Background(), "what is this?", []Image{
+	res := c.StreamWithTools(context.Background(), "what is this?", []Image{
 		{MediaType: "image/png", Data: "AAA"},
 		{MediaType: "image/jpeg", Data: "BBB"},
-	}, func(s string) { sb.WriteString(s) })
+	}, nil, nil, func(s string) { sb.WriteString(s) }, nil)
 	if !res.OK || sb.String() != "I see it." {
 		t.Fatalf("got %q %+v", sb.String(), res)
 	}
@@ -555,7 +558,7 @@ func TestClaudeNativeToolLoopSendsToolResultWithImages(t *testing.T) {
 				}},
 			}
 		}, func(s string) { sb.WriteString(s) }, nil)
-	if !res.OK || sb.String() != "I'll search. Here is the map." {
+	if !res.OK || sb.String() != "I'll search. \n\nHere is the map." {
 		t.Fatalf("got %q %+v", sb.String(), res)
 	}
 	if !include {
@@ -573,9 +576,10 @@ func TestClaudeNativeToolLoopSendsToolResultWithImages(t *testing.T) {
 		t.Errorf("assistant message %s", assistant)
 	}
 	user := string(mustJSON(msgs[2]))
-	if strings.Index(user, `"tool_result"`) < 0 || strings.Index(user, `"type":"image"`) < 0 ||
-		strings.Index(user, `"data":"AAA"`) < 0 || strings.Index(user, `"img_1: Map"`) < 0 {
-		t.Errorf("tool result %s", user)
+	for _, want := range []string{`"tool_result"`, `"type":"image"`, `"data":"AAA"`, `"img_1: Map"`} {
+		if !strings.Contains(user, want) {
+			t.Errorf("tool result has no %s: %s", want, user)
+		}
 	}
 	// A tool_result must be the first content block in its user message.
 	if !strings.Contains(user, `"content":[{"content":[`) {
@@ -634,5 +638,75 @@ func TestClaudeMixedToolsSendOnlyToolResults(t *testing.T) {
 	}
 	if len(userMsg.Content) != 1 || userMsg.Content[0]["type"] != "tool_result" {
 		t.Errorf("mixed tools sent more than the tool result: %s", user)
+	}
+}
+
+// Text before and after a web tool must not run together; the blocks a cited
+// answer is split into must.
+func TestClaudeStartsAParagraphAfterAWebTool(t *testing.T) {
+	block := func(i int, body, text string) [][2]string {
+		events := [][2]string{{"content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, i, body)}}
+		if text != "" {
+			events = append(events, [2]string{"content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"text_delta","text":%q}}`, i, text)})
+		}
+		return append(events, [2]string{"content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i)})
+	}
+	cs := newClaudeServer(t, []int{200}, claudeSSE(slices.Concat(
+		[][2]string{evStart("m")},
+		block(0, `{"type":"text","text":""}`, "I'll search."),
+		block(1, `{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}`, ""),
+		block(2, `{"type":"web_search_tool_result","tool_use_id":"s1","content":[]}`, ""),
+		block(3, `{"type":"text","text":""}`, "He was "),
+		block(4, `{"type":"text","text":"","citations":[]}`, "born in 1916"),
+		block(5, `{"type":"text","text":""}`, "."),
+		[][2]string{evStop("end_turn"), evMessageStop})...))
+	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "m", MaxTokens: 100, WebSearch: true, WebSearchMaxUses: 2}, cs.Client())
+	var sb strings.Builder
+	res := c.Stream(context.Background(), "q", func(s string) { sb.WriteString(s) })
+	if want := "I'll search.\n\nHe was born in 1916."; !res.OK || sb.String() != want {
+		t.Fatalf("got %q %+v, want %q", sb.String(), res, want)
+	}
+}
+
+// Every request of a tool loop, or after a pause, has its own retries, as on
+// Responses.
+func TestClaudeRetriesEveryRound(t *testing.T) {
+	old := retryDelays
+	retryDelays = []time.Duration{0, 0}
+	defer func() { retryDelays = old }()
+	busy := `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	call := claudeSSE(evStart("m"),
+		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"search_images","input":{}}}`},
+		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+		evStop("tool_use"), evMessageStop)
+	pause := claudeSSE(evStart("m"),
+		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"wait"}}`},
+		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+		evStop("pause_turn"), evMessageStop)
+	answer := claudeSSE(evStart("m"), evText("done"), evStop("end_turn"), evMessageStop)
+	for name, round := range map[string]string{"tool_use": call, "pause_turn": pause} {
+		cs := newClaudeServer(t, []int{529, 529, 200, 529, 200}, busy, busy, round, busy, answer)
+		c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "m", MaxTokens: 100}, cs.Client())
+		res := c.StreamWithTools(context.Background(), "q", nil, []ToolDef{{Name: "search_images", Schema: map[string]any{"type": "object"}}},
+			func(context.Context, string, json.RawMessage, bool) ToolResult { return ToolResult{Text: "x"} }, nil, nil)
+		if !res.OK || cs.calls.Load() != 5 {
+			t.Errorf("%s: %+v after %d calls", name, res, cs.calls.Load())
+		}
+	}
+}
+
+// A connection that breaks while Claude is still thinking reached Claude: the
+// answer was cut, the host is not "unreachable".
+func TestClaudeCutWhileThinkingIsNotUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, claudeSSE(evStart("m"), evThinking("hmm")))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: srv.URL, Model: "m", MaxTokens: 100}, srv.Client())
+	if res := c.Stream(context.Background(), "q", nil); res.Code != "stream-cut" {
+		t.Fatalf("got %+v", res)
 	}
 }

@@ -1,5 +1,5 @@
 // Package server is the HTTP layer: stdlib net/http routing and handlers.
-// It serves no UI, only JSON and SSE. The clients live in ~/comart (the
+// It serves no UI, only JSON, SSE and /api/live's binary frames. The clients live in ~/comart (the
 // desktop app, and the Chrome extension in chrome/) and ~/cairn; README.md
 // has the routes and the security model.
 package server
@@ -7,6 +7,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"mime"
 	"net"
@@ -29,14 +31,14 @@ type Server struct {
 	mw  *mw.Client
 	// explainLLMs holds /api/explain's clients, one per configured provider;
 	// explainProviders is every provider config.Load found, and
-	// explainProvider is the one /api/explain uses now. The tray picker may
-	// change it while requests are running, hence atomic. askLLMs,
-	// askProviders and askProvider do the same for /api/ask, and memoirLLMs,
-	// memoirProviders and memoirProvider for /api/memoir/check.
+	// explainProvider is the one the tray picked, unset until it picks
+	// (providers.go). askLLMs, askProviders and askProvider do the same for
+	// /api/ask, and memoirLLMs, memoirProviders and memoirProvider for
+	// /api/memoir/check.
 	explainLLMs      map[string]llm.Streamer
 	explainProviders []string
 	explainProvider  atomic.Value // string
-	askLLMs          map[string]llm.Streamer
+	askLLMs          map[string]llm.ToolStreamer
 	askProviders     []string
 	askProvider      atomic.Value // string
 	memoirLLMs       map[string]llm.Streamer
@@ -51,16 +53,14 @@ type Server struct {
 	// unset; /api/ask then offers no image tools and behaves as before.
 	images *brave.Client
 
-	// liveProviders and liveProvider are the recognizers /api/live can use and
-	// the one it uses now, switched by the tray picker.
+	// liveProviders and liveProvider: as above, for /api/live's recognizers.
 	liveProviders []string
 	liveProvider  atomic.Value // string
 
-	httpShort *http.Client // streaming transcription (10 min backstop)
+	httpShort *http.Client // AssemblyAI's take (10 min backstop)
 
-	// transcribeProviders is every provider config.Load found, and
-	// transcribeProvider is the one /api/transcribe/stream uses now. The tray
-	// picker may change it while requests are running, hence atomic.
+	// transcribeProviders and transcribeProvider: as above, for
+	// /api/transcribe/stream.
 	transcribeProviders []string
 	transcribeProvider  atomic.Value // string
 
@@ -81,7 +81,7 @@ const (
 	openRouterURL          = "https://openrouter.ai/api/v1/chat/completions"
 	openRouterResponsesURL = "https://openrouter.ai/api/v1/responses"
 	claudeURL              = "https://api.anthropic.com"
-	// maxAnswerTokens bounds one answer, thinking included. Both prompts need
+	// maxAnswerTokens bounds one answer, thinking included. Every prompt needs
 	// far less; the cap only stops a runaway reply.
 	maxAnswerTokens = 32000
 )
@@ -113,11 +113,10 @@ func New(cfg config.Config, st *store.Store) *Server {
 	s := &Server{
 		cfg: cfg,
 		mw:  mw.New(st),
-		// The mic cap is two minutes and the Sync provider's hard limit is 120s.
-		// This client must outlive the whole recording PLUS the provider's final
-		// answer, so the old 120s timeout would cut a two-minute clip at the
-		// finish line. The handlers' own contexts are the real deadline; this is
-		// only a hung-connection backstop.
+		// A take is at most two minutes (AssemblyAI's limit is 120 s), and this
+		// client must outlive the whole recording plus the final answer. The
+		// handler's own context is the real deadline; this is only a
+		// hung-connection backstop.
 		httpShort:           &http.Client{Timeout: 10 * time.Minute},
 		transcribeProviders: append([]string(nil), cfg.TranscribeProviders...),
 		liveProviders:       append([]string(nil), cfg.LiveProviders...),
@@ -132,25 +131,10 @@ func New(cfg config.Config, st *store.Store) *Server {
 	if cfg.BraveSearchAPIKey != "" {
 		s.images = brave.New(cfg.BraveSearchAPIKey, hc)
 	}
-	if cfg.TranscribeProvider != "" {
-		s.transcribeProvider.Store(cfg.TranscribeProvider)
-	}
-	if cfg.LiveProvider != "" {
-		s.liveProvider.Store(cfg.LiveProvider)
-	}
-	if cfg.ExplainProvider != "" {
-		s.explainProvider.Store(cfg.ExplainProvider)
-	}
-	if cfg.AskProvider != "" {
-		s.askProvider.Store(cfg.AskProvider)
-	}
-	if cfg.MemoirProvider != "" {
-		s.memoirProvider.Store(cfg.MemoirProvider)
-	}
 	return s
 }
 
-func newClaude(key, model, route string, web bool, hc *http.Client) llm.Streamer {
+func newClaude(key, model, route string, web bool, hc *http.Client) *llm.Claude {
 	return llm.NewClaude(llm.ClaudeConfig{
 		APIKey:                   key,
 		BaseURL:                  claudeURL,
@@ -173,14 +157,13 @@ func newExplainLLMs(cfg config.Config, hc *http.Client) map[string]llm.Streamer 
 		case config.ProviderClaude:
 			clients[provider] = newClaude(cfg.ClaudeAPIKey, cfg.ExplainModelFor(provider), "explain", false, hc)
 		case config.ProviderOpenRouter:
-			// GPT-6.2 Sol. Sol reuses the static rules part of the prompt only
-			// when that part is marked (measured on GPT-6.1 Sol), hence CachePrefix.
+			// GPT-6.2 Sol. The prompt goes in two parts, so the rules are cached
+			// (llm.PartsStreamer).
 			clients[provider] = llm.New(llm.Config{
-				Provider:    "OpenRouter",
-				URL:         openRouterURL,
-				APIKey:      cfg.OpenRouterAPIKey,
-				Model:       cfg.ExplainModelFor(provider),
-				CachePrefix: true,
+				Provider: "OpenRouter",
+				URL:      openRouterURL,
+				APIKey:   cfg.OpenRouterAPIKey,
+				Model:    cfg.ExplainModelFor(provider),
 				Params: map[string]any{
 					"max_tokens": maxAnswerTokens,
 					// exclude: the thinking still happens but is not streamed back.
@@ -193,8 +176,8 @@ func newExplainLLMs(cfg config.Config, hc *http.Client) map[string]llm.Streamer 
 	return clients
 }
 
-func newAskLLMs(cfg config.Config, hc *http.Client) map[string]llm.Streamer {
-	clients := make(map[string]llm.Streamer, len(cfg.AskProviders))
+func newAskLLMs(cfg config.Config, hc *http.Client) map[string]llm.ToolStreamer {
+	clients := make(map[string]llm.ToolStreamer, len(cfg.AskProviders))
 	for _, provider := range cfg.AskProviders {
 		switch provider {
 		case config.ProviderClaude:
@@ -218,7 +201,7 @@ func newAskLLMs(cfg config.Config, hc *http.Client) map[string]llm.Streamer {
 // the stream say when a search or fetch starts and ends, which the card shows
 // as "Searching the web…". The Responses API ignores reasoning.exclude and
 // always returns reasoning items; the client drops them from the answer.
-func newOpenRouterAsk(key, model string, hc *http.Client) llm.Streamer {
+func newOpenRouterAsk(key, model string, hc *http.Client) *llm.Responses {
 	params := map[string]any{
 		"max_output_tokens": maxAnswerTokens,
 		"reasoning": map[string]any{
@@ -335,8 +318,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // loopbackOnly is the guard ServeHTTP runs before every route. Binding
 // 127.0.0.1 keeps other machines out, but not pages open in this machine's
 // browser: DNS rebinding could read responses, and any site can fire blind
-// cross-site POSTs that bill the OpenRouter, Claude or AssemblyAI accounts.
-// The Host and any http(s) Origin must name loopback; an absent or
+// cross-site POSTs that bill the OpenRouter, Claude, AssemblyAI, Deepgram or
+// Brave accounts. The Host and any http(s) Origin must name loopback; an absent or
 // "null" Origin, or a non-web one (chrome-extension:// for comart, file:// for
 // Cairn's Electron renderer), passes: loopback stays the trust boundary.
 func loopbackOnly(r *http.Request) bool {
@@ -389,8 +372,8 @@ func isLoopbackName(host string) bool {
 }
 
 // writeRoot answers the bare host with one line of text/plain. install.sh and
-// the clients use it as a health check, and a bare 404 there reads as a broken
-// deploy. It is deliberately not a page: no HTML, CSS, fonts or favicon. nosniff
+// comart's end-to-end test use it as a health check, and a bare 404 there reads
+// as a broken deploy. It is deliberately not a page: no HTML, CSS, fonts or favicon. nosniff
 // is what stops a browser deciding this line is markup.
 func writeRoot(w http.ResponseWriter) {
 	h := w.Header()
@@ -399,7 +382,7 @@ func writeRoot(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	_, _ = w.Write([]byte("ai-service. No UI here — clients are comart's Chrome " +
-		"extension and desktop app and Cairn's Memoir tab. See /api/* and the README.\n"))
+		"extension and desktop app, and Cairn. See /api/* and the README.\n"))
 }
 
 // maxJSONBody caps the JSON request bodies of /api/explain, /api/ask,
@@ -431,4 +414,51 @@ func jsonHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
+}
+
+// decodeJSON reads a JSON body of at most maxJSONBody into v. On a failure it
+// has answered 413 or 400, and returns the outcome for the log; "" is success.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) (outcome string) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	err := json.NewDecoder(r.Body).Decode(v)
+	if err == nil {
+		return ""
+	}
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		jsonError(w, "Request too large.", http.StatusRequestEntityTooLarge)
+		return "too_large"
+	}
+	jsonError(w, "Invalid JSON.", http.StatusBadRequest)
+	return "invalid_json"
+}
+
+// startSSE opens an event stream at once, not at the first event, and returns
+// the function that sends one event.
+func startSSE(w *statusWriter) (send func(event string, data any)) {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-store, no-transform")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	w.Flush()
+	return func(event string, data any) {
+		b, _ := json.Marshal(data)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		w.Flush()
+	}
+}
+
+// logError is the end of a log line for a request that failed with msg, or ""
+// for one that did not.
+func logError(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	msg = strings.ReplaceAll(msg, "\n", " ")
+	if len(msg) > 240 {
+		msg = msg[:240] + "…"
+	}
+	return fmt.Sprintf(" error=%q", msg)
 }

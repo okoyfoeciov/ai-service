@@ -81,7 +81,7 @@ type askImageState struct {
 	searches   int
 	nextID     int
 	candidates map[string]brave.Candidate
-	shown      map[int]map[string]bool
+	shown      map[string]bool
 }
 
 func (s *Server) askImageExecutor(round int, send func(string, any)) llm.ToolExecutor {
@@ -90,7 +90,7 @@ func (s *Server) askImageExecutor(round int, send func(string, any)) llm.ToolExe
 		send:       send,
 		brave:      s.images,
 		candidates: make(map[string]brave.Candidate),
-		shown:      make(map[int]map[string]bool),
+		shown:      make(map[string]bool),
 	}
 	return func(ctx context.Context, name string, input json.RawMessage, includeImages bool) llm.ToolResult {
 		switch name {
@@ -191,9 +191,6 @@ func (st *askImageState) show(input json.RawMessage) llm.ToolResult {
 	if err := json.Unmarshal(input, &args); err != nil {
 		return llm.ToolResult{Text: "show_images needs an image_ids array.", IsError: true}
 	}
-	if st.shown[st.round] == nil {
-		st.shown[st.round] = make(map[string]bool)
-	}
 	seen := make(map[string]bool, len(args.ImageIDs))
 	images := make([]map[string]any, 0, len(args.ImageIDs))
 	var invalid []string
@@ -208,10 +205,10 @@ func (st *askImageState) show(input json.RawMessage) llm.ToolResult {
 			invalid = append(invalid, id)
 			continue
 		}
-		if st.shown[st.round][id] {
+		if st.shown[id] {
 			continue
 		}
-		st.shown[st.round][id] = true
+		st.shown[id] = true
 		images = append(images, map[string]any{
 			"id":       c.ID,
 			"title":    c.Title,
