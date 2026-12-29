@@ -102,7 +102,7 @@ type Config struct {
 	LiveProviders []string
 	LiveProvider  string
 	// MemoirModel is the Claude model id for Memoir's Claude choice
-	// (claude-opus-5-5). When MEMOIR_MODEL is unset it defaults to that. The
+	// (claude-opus-5-6). When MEMOIR_MODEL is unset it defaults to that. The
 	// OpenRouter choice's model is fixed.
 	MemoirModel string
 }
@@ -116,7 +116,7 @@ const (
 	defaultOpenRouterExplainModel = "openai/gpt-6.2-sol"
 	defaultOpenRouterAskModel     = "openai/gpt-6.2-sol"
 	defaultOpenRouterMemoirModel  = "openai/gpt-6.1-terra"
-	defaultClaudeModel            = "claude-opus-5-5"
+	defaultClaudeModel            = "claude-opus-5-6"
 
 	// ClaudeEffort is Claude's output_config.effort (low, medium, high, xhigh
 	// or max), the only thinking control a Claude model takes. Current models

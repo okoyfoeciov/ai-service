@@ -59,7 +59,7 @@ type ClaudeConfig struct {
 // instead.
 // Adaptive thinking is asked for explicitly because leaving the field
 // out means "no thinking" on some older models (Opus 4.8, 4.7) and "thinking"
-// on Opus 5.5; the explicit form is the same on every model that has it.
+// on Opus 5.5 and later; the explicit form is the same on every model that has it.
 type Claude struct {
 	cfg    ClaudeConfig
 	client anthropic.Client

@@ -68,8 +68,8 @@ func TestLoadExplainProvider(t *testing.T) {
 		// OPENROUTER_API_KEY adds one explain choice: GPT-6.2 Sol (keeping the
 		// old "openrouter" id).
 		{"openrouter", map[string]string{"OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.2-sol", false},
-		{"claude", map[string]string{"CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false},
-		{"both", map[string]string{"OPENROUTER_API_KEY": "or", "CLAUDE_API_KEY": "cl"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false},
+		{"claude", map[string]string{"CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-6", false},
+		{"both", map[string]string{"OPENROUTER_API_KEY": "or", "CLAUDE_API_KEY": "cl"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-6", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,7 +120,7 @@ func TestExplainRouteNamesTheProviderAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.ExplainRoute(); !strings.Contains(got, "Claude") || !strings.Contains(got, "claude-opus-5-5") || !strings.Contains(got, "medium") {
+	if got := c.ExplainRoute(); !strings.Contains(got, "Claude") || !strings.Contains(got, "claude-opus-5-6") || !strings.Contains(got, "medium") {
 		t.Errorf("route %q", got)
 	}
 
@@ -210,9 +210,9 @@ func TestLoadAskProvider(t *testing.T) {
 		wantMissingAsk bool
 	}{
 		{"no key", nil, nil, "", "", true},
-		{"claude", map[string]string{"ASK_CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false},
+		{"claude", map[string]string{"ASK_CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-6", false},
 		{"openrouter", map[string]string{"ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.2-sol", false},
-		{"both", map[string]string{"ASK_CLAUDE_API_KEY": "cl", "ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false},
+		{"both", map[string]string{"ASK_CLAUDE_API_KEY": "cl", "ASK_OPENROUTER_API_KEY": "or"}, []string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-6", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -293,7 +293,7 @@ func TestAskRouteNamesTheProviderAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.AskRoute(); !strings.Contains(got, "Claude") || !strings.Contains(got, "claude-opus-5-5") ||
+	if got := c.AskRoute(); !strings.Contains(got, "Claude") || !strings.Contains(got, "claude-opus-5-6") ||
 		!strings.Contains(got, "medium") || !strings.Contains(got, "web search + fetch on") {
 		t.Errorf("route %q", got)
 	}
@@ -325,12 +325,12 @@ func TestLoadMemoirProvider(t *testing.T) {
 		wantMissingMemoir, wantOK bool
 	}{
 		{"no key", nil, nil, "", "", true, true},
-		{"claude defaults", map[string]string{"MEMOIR_CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-5", false, true},
+		{"claude defaults", map[string]string{"MEMOIR_CLAUDE_API_KEY": "cl"}, []string{ProviderClaude}, ProviderClaude, "claude-opus-5-6", false, true},
 		{"claude custom", map[string]string{"MEMOIR_CLAUDE_API_KEY": "cl", "MEMOIR_MODEL": "claude-sonnet-5-5"}, []string{ProviderClaude}, ProviderClaude, "claude-sonnet-5-5", false, true},
 		{"claude with a non-Claude model id", map[string]string{"MEMOIR_CLAUDE_API_KEY": "cl", "MEMOIR_MODEL": "not-a-claude-model"}, nil, "", "", false, false},
 		{"openrouter only", map[string]string{"MEMOIR_OPENROUTER_API_KEY": "or"}, []string{ProviderOpenRouter}, ProviderOpenRouter, "openai/gpt-6.1-terra", false, true},
 		{"both start on claude", map[string]string{"MEMOIR_CLAUDE_API_KEY": "cl", "MEMOIR_OPENROUTER_API_KEY": "or"},
-			[]string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-5", false, true},
+			[]string{ProviderClaude, ProviderOpenRouter}, ProviderClaude, "claude-opus-5-6", false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -413,7 +413,7 @@ func TestMemoirRouteNamesTheProviderAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.MemoirRoute(); !strings.Contains(got, "Claude") || !strings.Contains(got, "claude-opus-5-5") || !strings.Contains(got, "medium") {
+	if got := c.MemoirRoute(); !strings.Contains(got, "Claude") || !strings.Contains(got, "claude-opus-5-6") || !strings.Contains(got, "medium") {
 		t.Errorf("route %q", got)
 	}
 	t.Setenv("MEMOIR_OPENROUTER_API_KEY", "or")

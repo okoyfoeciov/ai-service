@@ -235,7 +235,7 @@ defaults `CACHE_DB` to a path in this folder, and `exec`s
 | `BRAVE_SEARCH_API_KEY` | (empty) | Optional secret. Brave Search API key for `/api/ask`'s native `search_images` and `show_images` tools. When set, every Ask choice can search for and display images. Empty leaves Ask exactly as before. The image endpoint is queried with `count=10`, `country=ALL`, `search_lang=en`, `safesearch=strict` and `spellcheck=false`. |
 | `MEMOIR_CLAUDE_API_KEY` | (empty) | Secret. Claude Platform key for `/api/memoir/check`. Set this and/or `MEMOIR_OPENROUTER_API_KEY`; with both, the tray picker chooses. A separate variable from `CLAUDE_API_KEY` (that one is `/api/explain`'s), and it may hold the same key. |
 | `MEMOIR_OPENROUTER_API_KEY` | (empty) | Secret. OpenRouter key for `/api/memoir/check`'s GPT-6.1 Terra choice (OpenAI flex tier). Set this and/or `MEMOIR_CLAUDE_API_KEY`; with both, the tray picker chooses. A separate variable from `OPENROUTER_API_KEY` (that one is `/api/explain`'s), and it may hold the same key. |
-| `MEMOIR_MODEL` | `claude-opus-5-5` | Model id for `/api/memoir/check`'s Claude choice. It must start with `claude-`. The OpenRouter choice's model is fixed. |
+| `MEMOIR_MODEL` | `claude-opus-5-6` | Model id for `/api/memoir/check`'s Claude choice. It must start with `claude-`. The OpenRouter choice's model is fixed. |
 | `LISTEN_ADDR` | `127.0.0.1:8770` | Keep it. The clients and the health check expect this address. |
 
 Models and thinking depth are fixed in `internal/config`, not environment
@@ -368,7 +368,7 @@ Every `/api/explain` request logs the selected provider and model, HTTP status,
 outcome, item count, pronunciation lookups and duration:
 
 ```text
-explain[claude]: model=claude-opus-5-5 status=200 outcome=ok items=3 prons=2 duration=1.24s
+explain[claude]: model=claude-opus-5-6 status=200 outcome=ok items=3 prons=2 duration=1.24s
 ```
 
 Every `/api/ask` request logs one line too: the passages (`items`), their
@@ -376,7 +376,7 @@ surrounding texts (`contexts`), the earlier rounds of the card (`history`) and
 the screenshots it carried:
 
 ```text
-ask[claude]: model=claude-opus-5-5 status=200 outcome=ok items=1 contexts=1 history=0 screenshots=0 duration=8.01s
+ask[claude]: model=claude-opus-5-6 status=200 outcome=ok items=1 contexts=1 history=0 screenshots=0 duration=8.01s
 ```
 
 Every `/api/memoir/check` request logs the same way, with the number of
@@ -386,7 +386,7 @@ its turns were sent (`context`) and how many old ones did not fit
 
 ```text
 memoir[openrouter]: model=openai/gpt-6.1-terra status=200 outcome=ok issues=7 duration=6.1s
-memoir[claude]: model=claude-opus-5-5 status=200 outcome=ok issues=2 context=3 duration=5.4s
+memoir[claude]: model=claude-opus-5-6 status=200 outcome=ok issues=2 context=3 duration=5.4s
 ```
 
 Each `/api/live` session logs one line when it ends. `stt_audio` is the sound
@@ -441,7 +441,7 @@ manager keeps retrying every 10 s) when a route has no usable provider:
 Why: with multiple possible providers it is easy to believe one model answers while
 another does. Every start logs the routes it chose, for example
 `transcribe route: AssemblyAI live, model universal-3-6-pro`,
-`explain route: Claude Platform, model claude-opus-5-5, effort medium` (or every
+`explain route: Claude Platform, model claude-opus-5-6, effort medium` (or every
 explain provider with `N providers; tray picker, starting on …`),
 `live route: …`, `ask route: …`, and the same for `memoir route: …`, and every Claude request
 whose stream starts logs the model it asked for next to the model the API says
@@ -459,11 +459,11 @@ appears when `/api/transcribe/stream`, `/api/live`, `/api/explain`, `/api/ask` o
 - **Transcribe with** — AssemblyAI Universal-3.6 Pro and Deepgram Nova-3.
 - **Live captions with** — Deepgram Nova-3 and AssemblyAI 3.7
   Realtime-Agent, on the same two keys. Its pick is its own.
-- **Explain with** — Claude Platform Opus 5.5 (thinking medium) and
+- **Explain with** — Claude Platform Opus 5.6 (thinking medium) and
   OpenRouter GPT-6.2 Sol (fast, thinking low).
-- **Ask with** — Claude Platform Opus 5.5 (search + fetch, thinking medium)
+- **Ask with** — Claude Platform Opus 5.6 (search + fetch, thinking medium)
   and OpenRouter GPT-6.2 Sol (search + fetch, thinking medium).
-- **Memoir with** — Claude Platform (thinking medium; Opus 5.5 unless
+- **Memoir with** — Claude Platform (thinking medium; Opus 5.6 unless
   `MEMOIR_MODEL` names another) and OpenRouter GPT-6.1 Terra (flex, thinking
   low).
 
@@ -580,11 +580,11 @@ Request limits:
 
 | Used by | Provider | Model | Reasoning |
 | --- | --- | --- | --- |
-| `/api/explain` | Claude Platform, if `CLAUDE_API_KEY` is set | `claude-opus-5-5` | effort `medium` |
+| `/api/explain` | Claude Platform, if `CLAUDE_API_KEY` is set | `claude-opus-5-6` | effort `medium` |
 | `/api/explain` | OpenRouter, if `OPENROUTER_API_KEY` is set | `openai/gpt-6.2-sol` (OpenAI fast tier, standard tier as fallback) | effort `low` |
-| `/api/ask` | Claude Platform, if `ASK_CLAUDE_API_KEY` is set | `claude-opus-5-5` | effort `medium`; basic web search + fetch, direct, max 2 each |
+| `/api/ask` | Claude Platform, if `ASK_CLAUDE_API_KEY` is set | `claude-opus-5-6` | effort `medium`; basic web search + fetch, direct, max 2 each |
 | `/api/ask` | OpenRouter, if `ASK_OPENROUTER_API_KEY` is set | `openai/gpt-6.2-sol` (OpenAI standard tier only) | effort `medium`; web search + fetch on (Exa) |
-| `/api/memoir/check` | Claude Platform, if `MEMOIR_CLAUDE_API_KEY` is set | `claude-opus-5-5` | effort `medium` |
+| `/api/memoir/check` | Claude Platform, if `MEMOIR_CLAUDE_API_KEY` is set | `claude-opus-5-6` | effort `medium` |
 | `/api/memoir/check` | OpenRouter, if `MEMOIR_OPENROUTER_API_KEY` is set | `openai/gpt-6.1-terra` (OpenAI flex tier, standard tier as fallback) | effort `low` |
 | `/api/transcribe/stream` | AssemblyAI, if `ASSEMBLYAI_API_KEY` is set | `universal-3-6-pro` (`/v1/transcribe/live`; WebM decoded to PCM by `ffmpeg`) | — |
 | `/api/transcribe/stream` | Deepgram, if `DEEPGRAM_API_KEY` is set | `nova-3` (`wss://api.deepgram.com/v1/listen`; monolingual `language=en`) | — |
@@ -670,7 +670,7 @@ models), `output_config.effort: medium`, the prompt and the SDK's stream flag.
 Only on Ask does it also carry the screenshots, the web search and fetch tools
 and, with a Brave key, the image tools. Thinking text is dropped, never
 streamed. Effort is the only
-thinking-depth control: Opus 5.5
+thinking-depth control: Opus 5.6
 rejects a separate thinking-token budget, while `max_tokens` still caps the
 answer. No refusal fallback is enabled: it would answer from another model
 after a refusal, which is the silent re-routing the explicit provider choice
@@ -678,6 +678,12 @@ exists to prevent. A refusal reaches the client as an `error` event on explain
 and Ask, and as a 502 on Memoir. Retries,
 error codes and the "judge the answer at the end" rule below apply to Claude
 too; Claude's stream is complete once its stop reason has arrived.
+
+Two Opus 5.6 rules to know. It needs 30-day data retention: a key from an
+organization under zero data retention gets a 400 (unless Anthropic has cleared
+it), and Opus 5.5 did not ask for this. And a tool loop must send Claude's
+earlier turns back unchanged, empty thinking blocks included, or the next
+request is a 400; `StreamWithTools` only ever appends.
 
 How a call works:
 
@@ -736,7 +742,9 @@ per check against $0.04). GPT-6.1 Sol, Sonnet 5.5, Kimi K3.1 Pro, Gemini 4
 Hydrogen, Haiku 5.5, GPT-6 Luna, Muse Ember and DeepSeek V4.1 Flash 1017 (4-bit
 and official) caught fewer, made more wrong or needless edits, or cost more. Flex
 answered every request in the test; Cairn and comart wait up to five minutes
-for a check.
+for a check. On 2026-12-29 every Claude choice (explain, Ask and Memoir) moved
+from Opus 5.5 to Opus 5.6 at the same per-token prices; the benchmark was not
+re-run for it.
 
 ## Merriam-Webster
 

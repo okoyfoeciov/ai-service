@@ -151,14 +151,14 @@ func providerLabel(kind, provider string) string {
 	case PickExplain:
 		switch provider {
 		case config.ProviderClaude:
-			return "Claude Platform Opus 5.5 (" + thinking(config.ClaudeEffort) + ")"
+			return "Claude Platform Opus 5.6 (" + thinking(config.ClaudeEffort) + ")"
 		case config.ProviderOpenRouter:
 			return "OpenRouter GPT-6.2 Sol (fast, " + thinking(config.OpenRouterExplainReasoningEffort) + ")"
 		}
 	case PickAsk:
 		switch provider {
 		case config.ProviderClaude:
-			return "Claude Platform Opus 5.5 (search + fetch, " + thinking(config.ClaudeEffort) + ")"
+			return "Claude Platform Opus 5.6 (search + fetch, " + thinking(config.ClaudeEffort) + ")"
 		case config.ProviderOpenRouter:
 			return "OpenRouter GPT-6.2 Sol (search + fetch, " + thinking(config.OpenRouterAskReasoningEffort) + ")"
 		}

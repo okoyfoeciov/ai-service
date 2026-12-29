@@ -87,7 +87,7 @@ func newClaudeServer(t *testing.T, statuses []int, bodies ...string) *claudeServ
 
 func runClaude(t *testing.T, cs *claudeServer, effort string) (string, Result) {
 	t.Helper()
-	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5", MaxTokens: 100, Effort: effort}, cs.Client())
+	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6", MaxTokens: 100, Effort: effort}, cs.Client())
 	var sb strings.Builder
 	res := c.Stream(context.Background(), "explain pelican", func(s string) { sb.WriteString(s) })
 	return sb.String(), res
@@ -95,7 +95,7 @@ func runClaude(t *testing.T, cs *claudeServer, effort string) (string, Result) {
 
 func TestClaudeStreamsAnswerAndDropsThinking(t *testing.T) {
 	cs := newClaudeServer(t, []int{200}, claudeSSE(
-		evStart("claude-opus-5-5"), evThinking("hmm"), evText("A pelican "), evText("is a bird."), evStop("end_turn"), evMessageStop))
+		evStart("claude-opus-5-6"), evThinking("hmm"), evText("A pelican "), evText("is a bird."), evStop("end_turn"), evMessageStop))
 	text, res := runClaude(t, cs, "medium")
 	if !res.OK || text != "A pelican is a bird." {
 		t.Fatalf("got %q, %+v", text, res)
@@ -109,14 +109,14 @@ func TestClaudeStreamsAnswerAndDropsThinking(t *testing.T) {
 	if got := cs.req.Header.Get("Authorization"); got != "" {
 		t.Errorf("unexpected Authorization %q", got)
 	}
-	if cs.sent["model"] != "claude-opus-5-5" || cs.sent["stream"] != true || cs.sent["max_tokens"] != float64(100) {
+	if cs.sent["model"] != "claude-opus-5-6" || cs.sent["stream"] != true || cs.sent["max_tokens"] != float64(100) {
 		t.Errorf("body %v", cs.sent)
 	}
 	if oc, _ := cs.sent["output_config"].(map[string]any); oc["effort"] != "medium" {
 		t.Errorf("output_config %v", cs.sent["output_config"])
 	}
 	// Thinking is asked for in its adaptive form, never as budget_tokens or
-	// disabled (Opus 5.5 rejects both).
+	// disabled (Opus 5.6 rejects both).
 	if th, _ := cs.sent["thinking"].(map[string]any); len(th) != 1 || th["type"] != "adaptive" {
 		t.Errorf("thinking %v, want {type: adaptive}", cs.sent["thinking"])
 	}
@@ -137,9 +137,9 @@ func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 // ride in the request's tools array with direct callers and capped use counts.
 func TestClaudeWebToolsOnlyWhenEnabled(t *testing.T) {
 	cs := newClaudeServer(t, []int{200}, claudeSSE(
-		evStart("claude-opus-5-5"), evText("ok"), evStop("end_turn"), evMessageStop))
+		evStart("claude-opus-5-6"), evText("ok"), evStop("end_turn"), evMessageStop))
 	c := NewClaude(ClaudeConfig{
-		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5",
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6",
 		MaxTokens: 100, Effort: "medium",
 		WebSearch: true, WebSearchMaxUses: 2,
 		WebFetch: true, WebFetchMaxUses: 2, WebFetchMaxContentTokens: 30000,
@@ -177,7 +177,7 @@ func TestClaudeWebToolsOnlyWhenEnabled(t *testing.T) {
 // before the first answer text exists.
 func TestClaudeReportsWebSearch(t *testing.T) {
 	cs := newClaudeServer(t, []int{200}, claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
 		[2]string{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}}`},
@@ -188,7 +188,7 @@ func TestClaudeReportsWebSearch(t *testing.T) {
 		evStop("end_turn"), evMessageStop))
 
 	c := NewClaude(ClaudeConfig{
-		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5",
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6",
 		MaxTokens: 100, Effort: "medium", WebSearch: true, WebSearchMaxUses: 2,
 	}, cs.Client())
 	var states []bool
@@ -207,7 +207,7 @@ func TestClaudeReportsWebSearch(t *testing.T) {
 // opens a page, not only while it searches.
 func TestClaudeReportsWebFetch(t *testing.T) {
 	cs := newClaudeServer(t, []int{200}, claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_2","name":"web_fetch","input":{}}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
 		[2]string{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_2","caller":{"type":"direct"},"content":{"type":"web_fetch_result","url":"https://example.com","retrieved_at":"2026-11-08T00:00:00Z","content":{"type":"document","title":"Example","citations":{"enabled":true},"source":{"type":"text","media_type":"text/plain","data":"page"}}}}}`},
@@ -218,7 +218,7 @@ func TestClaudeReportsWebFetch(t *testing.T) {
 		evStop("end_turn"), evMessageStop))
 
 	c := NewClaude(ClaudeConfig{
-		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5",
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6",
 		MaxTokens: 100, Effort: "medium",
 		WebFetch: true, WebFetchMaxUses: 2, WebFetchMaxContentTokens: 30000,
 	}, cs.Client())
@@ -256,16 +256,16 @@ func TestWebToolTrackerWaitsForLastParallelTool(t *testing.T) {
 // finishes with no new text; the final segment must not report empty-stream.
 func TestClaudePauseKeepsEarlierTextWhenFinalSegmentIsEmpty(t *testing.T) {
 	first := claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I'll look that up."}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
 		evStop("pause_turn"), evMessageStop)
-	second := claudeSSE(evStart("claude-opus-5-5"), evStop("end_turn"), evMessageStop)
+	second := claudeSSE(evStart("claude-opus-5-6"), evStop("end_turn"), evMessageStop)
 
 	cs := newClaudeServer(t, []int{200, 200}, first, second)
 	c := NewClaude(ClaudeConfig{
-		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5",
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6",
 		MaxTokens: 100, Effort: "medium", WebSearch: true, WebSearchMaxUses: 2,
 	}, cs.Client())
 	var sb strings.Builder
@@ -279,13 +279,13 @@ func TestClaudePauseKeepsEarlierTextWhenFinalSegmentIsEmpty(t *testing.T) {
 // a fresh user message. The second request must keep the same tool.
 func TestClaudeContinuesAfterPauseTurn(t *testing.T) {
 	first := claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I'll look that up."}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
 		evStop("pause_turn"), evMessageStop)
 	second := claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The answer is 42."}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
@@ -293,7 +293,7 @@ func TestClaudeContinuesAfterPauseTurn(t *testing.T) {
 
 	cs := newClaudeServer(t, []int{200, 200}, first, second)
 	c := NewClaude(ClaudeConfig{
-		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5",
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6",
 		MaxTokens: 100, Effort: "medium", WebSearch: true, WebSearchMaxUses: 2,
 	}, cs.Client())
 	var sb strings.Builder
@@ -475,8 +475,8 @@ var _ Streamer = (*Client)(nil)
 // The Claude client carries images as base64 image blocks after the text block.
 func TestClaudeSendsImagesAsImageBlocks(t *testing.T) {
 	cs := newClaudeServer(t, []int{200}, claudeSSE(
-		evStart("claude-opus-5-5"), evText("I see it."), evStop("end_turn"), evMessageStop))
-	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5", MaxTokens: 100}, cs.Client())
+		evStart("claude-opus-5-6"), evText("I see it."), evStop("end_turn"), evMessageStop))
+	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6", MaxTokens: 100}, cs.Client())
 	var sb strings.Builder
 	res := c.StreamWithTools(context.Background(), "what is this?", []Image{
 		{MediaType: "image/png", Data: "AAA"},
@@ -516,7 +516,7 @@ func TestClaudeSendsImagesAsImageBlocks(t *testing.T) {
 // image blocks, which is how Claude sees the candidate thumbnails.
 func TestClaudeNativeToolLoopSendsToolResultWithImages(t *testing.T) {
 	first := claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I'll search. "}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
@@ -527,7 +527,7 @@ func TestClaudeNativeToolLoopSendsToolResultWithImages(t *testing.T) {
 		evMessageStop,
 	)
 	second := claudeSSE(
-		evStart("claude-opus-5-5"),
+		evStart("claude-opus-5-6"),
 		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here is the map."}}`},
 		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
@@ -535,7 +535,7 @@ func TestClaudeNativeToolLoopSendsToolResultWithImages(t *testing.T) {
 		evMessageStop,
 	)
 	cs := newClaudeServer(t, []int{200, 200}, first, second)
-	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5", MaxTokens: 100, Effort: "medium"}, cs.Client())
+	c := NewClaude(ClaudeConfig{APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6", MaxTokens: 100, Effort: "medium"}, cs.Client())
 	tools := []ToolDef{{
 		Name: "search_images", Description: "search", Schema: map[string]any{
 			"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}},
@@ -587,13 +587,76 @@ func TestClaudeNativeToolLoopSendsToolResultWithImages(t *testing.T) {
 	}
 }
 
+// Opus 5.6 answers 400 when a thinking block comes back after anything before it
+// changed, or when a block is missing. So the second request of a tool loop must
+// repeat the first one's tools and messages, then Claude's turn block for block:
+// the thinking blocks too, whose text is empty by default.
+func TestClaudeToolLoopReplaysTheTurnUnchanged(t *testing.T) {
+	first := claudeSSE(
+		evStart("claude-opus-5-6"),
+		[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`},
+		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}`},
+		[2]string{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}`},
+		[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+		[2]string{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`},
+		[2]string{"content_block_delta", `{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"One <moment> & I'll look."}}`},
+		[2]string{"content_block_stop", `{"type":"content_block_stop","index":1}`},
+		[2]string{"content_block_start", `{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":""}}`},
+		[2]string{"content_block_delta", `{"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig-2"}}`},
+		[2]string{"content_block_stop", `{"type":"content_block_stop","index":2}`},
+		[2]string{"content_block_start", `{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_1","name":"search_images","input":{}}}`},
+		[2]string{"content_block_delta", `{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"map\"}"}}`},
+		[2]string{"content_block_stop", `{"type":"content_block_stop","index":3}`},
+		evStop("tool_use"), evMessageStop)
+	second := claudeSSE(evStart("claude-opus-5-6"), evText("Here."), evStop("end_turn"), evMessageStop)
+
+	cs := newClaudeServer(t, []int{200, 200}, first, second)
+	c := NewClaude(ClaudeConfig{
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6", MaxTokens: 100, Effort: "medium",
+		WebSearch: true, WebSearchMaxUses: 2, WebFetch: true, WebFetchMaxUses: 2,
+	}, cs.Client())
+	tools := []ToolDef{{Name: "search_images", Description: "search", Schema: map[string]any{
+		"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}, "required": []string{"query"},
+	}}}
+	res := c.StreamWithTools(context.Background(), "show me the map", []Image{{MediaType: "image/png", Data: "AAA"}}, tools,
+		func(context.Context, string, json.RawMessage, bool) ToolResult { return ToolResult{Text: "candidate"} }, nil, nil)
+	if !res.OK || len(cs.sentAll) != 2 {
+		t.Fatalf("%+v after %d requests", res, len(cs.sentAll))
+	}
+	before, after := cs.sentAll[0], cs.sentAll[1]
+	for _, k := range []string{"model", "system", "tools", "thinking", "output_config"} {
+		if a, b := string(mustJSON(before[k])), string(mustJSON(after[k])); a != b {
+			t.Errorf("%s changed between the requests:\n%s\n%s", k, a, b)
+		}
+	}
+	sent, _ := before["messages"].([]any)
+	msgs, _ := after["messages"].([]any)
+	if len(sent) != 1 || len(msgs) != 3 {
+		t.Fatalf("messages: %d, then %d; want 1, then 3", len(sent), len(msgs))
+	}
+	if a, b := string(mustJSON(sent[0])), string(mustJSON(msgs[0])); a != b {
+		t.Errorf("the reader's message changed:\n%s\n%s", a, b)
+	}
+	var want any
+	if err := json.Unmarshal([]byte(`{"role":"assistant","content":[
+		{"type":"thinking","thinking":"","signature":"sig-1"},
+		{"type":"text","text":"One <moment> & I'll look."},
+		{"type":"thinking","thinking":"","signature":"sig-2"},
+		{"type":"tool_use","id":"toolu_1","name":"search_images","input":{"query":"map"}}]}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(mustJSON(msgs[1])), string(mustJSON(want)); got != want {
+		t.Errorf("Claude's turn was not sent back as received:\n got %s\nwant %s", got, want)
+	}
+}
+
 // If Claude calls a client tool and a server tool in the same turn, the server
 // tool is deferred. The user message that carries the client result must hold
 // NO text, or the next request fails with the unresolved server tool.
 func TestClaudeMixedToolsSendOnlyToolResults(t *testing.T) {
 	cs := newClaudeServer(t, []int{200, 200},
 		claudeSSE(
-			evStart("claude-opus-5-5"),
+			evStart("claude-opus-5-6"),
 			[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{}}}`},
 			[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
 			[2]string{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"search_images","input":{}}}`},
@@ -603,7 +666,7 @@ func TestClaudeMixedToolsSendOnlyToolResults(t *testing.T) {
 			evMessageStop,
 		),
 		claudeSSE(
-			evStart("claude-opus-5-5"),
+			evStart("claude-opus-5-6"),
 			[2]string{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":[]}}`},
 			[2]string{"content_block_stop", `{"type":"content_block_stop","index":0}`},
 			[2]string{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`},
@@ -613,7 +676,7 @@ func TestClaudeMixedToolsSendOnlyToolResults(t *testing.T) {
 		),
 	)
 	c := NewClaude(ClaudeConfig{
-		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-5", MaxTokens: 100, Effort: "medium",
+		APIKey: "k", BaseURL: cs.URL, Model: "claude-opus-5-6", MaxTokens: 100, Effort: "medium",
 		WebSearch: true, WebSearchMaxUses: 2,
 	}, cs.Client())
 	tools := []ToolDef{{Name: "search_images", Description: "search", Schema: map[string]any{"type": "object"}}}

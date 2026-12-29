@@ -516,7 +516,7 @@ func TestAskOpenRouterUsesSolMediumEffortWithWebTools(t *testing.T) {
 // client must keep its tool-less requests.
 func TestClaudeWebToolsAreAskOnly(t *testing.T) {
 	body := "event: message_start\n" +
-		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
+		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
 		"event: content_block_start\n" +
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
 		"event: content_block_delta\n" +
@@ -584,7 +584,7 @@ func TestClaudeWebToolsAreAskOnly(t *testing.T) {
 // and the prompt carries the web guidance.
 func TestAskSendsClaudeWebToolStatus(t *testing.T) {
 	body := "event: message_start\n" +
-		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
+		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
 		"event: content_block_start\n" +
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}` + "\n\n" +
 		"event: content_block_stop\n" +
@@ -906,9 +906,9 @@ func TestNewBuildsMemoirClientPerProvider(t *testing.T) {
 	}{
 		{"no key", config.Config{}, map[string]string{}},
 		{"claude", config.Config{MemoirProviders: []string{config.ProviderClaude}, MemoirProvider: config.ProviderClaude,
-			MemoirClaudeAPIKey: "k", MemoirModel: "claude-opus-5-5"}, map[string]string{config.ProviderClaude: "*llm.Claude"}},
+			MemoirClaudeAPIKey: "k", MemoirModel: "claude-opus-5-6"}, map[string]string{config.ProviderClaude: "*llm.Claude"}},
 		{"both", config.Config{MemoirProviders: []string{config.ProviderClaude, config.ProviderOpenRouter}, MemoirProvider: config.ProviderClaude,
-			MemoirClaudeAPIKey: "k", MemoirOpenRouterAPIKey: "or", MemoirModel: "claude-opus-5-5"},
+			MemoirClaudeAPIKey: "k", MemoirOpenRouterAPIKey: "or", MemoirModel: "claude-opus-5-6"},
 			map[string]string{config.ProviderClaude: "*llm.Claude", config.ProviderOpenRouter: "*llm.Client"}},
 	}
 	for _, tc := range cases {
@@ -988,7 +988,7 @@ func TestMemoirCheckUsesTheSelectedProvider(t *testing.T) {
 	claude := &memoirRecorder{reply: reply}
 	terra := &memoirRecorder{reply: reply}
 	s := &Server{
-		cfg:             config.Config{MemoirProvider: config.ProviderClaude, MemoirModel: "claude-opus-5-5"},
+		cfg:             config.Config{MemoirProvider: config.ProviderClaude, MemoirModel: "claude-opus-5-6"},
 		memoirProviders: []string{config.ProviderClaude, config.ProviderOpenRouter},
 		memoirLLMs:      map[string]llm.Streamer{config.ProviderClaude: claude, config.ProviderOpenRouter: terra},
 	}
