@@ -33,8 +33,8 @@ type Server struct {
 	// explainProviders is every provider config.Load found, and
 	// explainProvider is the one the tray picked, unset until it picks
 	// (providers.go). askLLMs, askProviders and askProvider do the same for
-	// /api/ask, and memoirLLMs, memoirProviders and memoirProvider for
-	// /api/memoir/check.
+	// /api/ask, memoirLLMs, memoirProviders and memoirProvider for
+	// /api/memoir/check, and the paraphrase ones for /api/paraphrase.
 	explainLLMs      map[string]llm.Streamer
 	explainProviders []string
 	explainProvider  atomic.Value // string
@@ -44,6 +44,10 @@ type Server struct {
 	memoirLLMs       map[string]llm.Streamer
 	memoirProviders  []string
 	memoirProvider   atomic.Value // string
+
+	paraphraseLLMs      map[string]llm.Streamer
+	paraphraseProviders []string
+	paraphraseProvider  atomic.Value // string
 
 	// shots holds the transient screenshots the Ask card is using. The client
 	// keeps only ids and thumbnails; the bytes are released when the card is
@@ -126,6 +130,8 @@ func New(cfg config.Config, st *store.Store) *Server {
 		askLLMs:             newAskLLMs(cfg, hc),
 		memoirProviders:     append([]string(nil), cfg.MemoirProviders...),
 		memoirLLMs:          newMemoirLLMs(cfg, hc),
+		paraphraseProviders: append([]string(nil), cfg.ParaphraseProviders...),
+		paraphraseLLMs:      newParaphraseLLMs(cfg, hc),
 		shots:               newScreenshotStore(screenshotTTL, screenshotMaxBytes, screenshotMaxShots),
 	}
 	if cfg.BraveSearchAPIKey != "" {
@@ -261,6 +267,31 @@ func newMemoirLLMs(cfg config.Config, hc *http.Client) map[string]llm.Streamer {
 	return clients
 }
 
+func newParaphraseLLMs(cfg config.Config, hc *http.Client) map[string]llm.Streamer {
+	clients := make(map[string]llm.Streamer, len(cfg.ParaphraseProviders))
+	for _, provider := range cfg.ParaphraseProviders {
+		switch provider {
+		case config.ProviderClaude:
+			clients[provider] = newClaude(cfg.ParaphraseClaudeAPIKey, cfg.ParaphraseModelFor(provider), "paraphrase", false, hc)
+		case config.ProviderOpenRouter:
+			// GPT-6.2 Sol on explain's endpoints: the reader pressed a button
+			// and waits for a few sentences.
+			clients[provider] = llm.New(llm.Config{
+				Provider: "OpenRouter",
+				URL:      openRouterURL,
+				APIKey:   cfg.ParaphraseOpenRouterAPIKey,
+				Model:    cfg.ParaphraseModelFor(provider),
+				Params: map[string]any{
+					"max_tokens": maxAnswerTokens,
+					"reasoning":  map[string]any{"effort": config.OpenRouterParaphraseReasoningEffort, "exclude": true},
+					"provider":   map[string]any{"order": explainSolEndpoints, "allow_fallbacks": false},
+				},
+			}, hc)
+		}
+	}
+	return clients
+}
+
 // Drain waits, within ctx, for the handlers still running. main calls this
 // after http.Server.Shutdown (or Close), so the cache is not closed under a
 // handler that Close cut off but that has not returned yet.
@@ -307,6 +338,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleCredits(w, r)
 	case p == "/api/memoir/check" && r.Method == http.MethodPost:
 		s.handleMemoirCheck(w, r)
+	case p == "/api/paraphrase" && r.Method == http.MethodPost:
+		s.handleParaphrase(w, r)
 	case p == "/" && r.Method == http.MethodGet:
 		writeRoot(w)
 	default:
@@ -386,7 +419,7 @@ func writeRoot(w http.ResponseWriter) {
 }
 
 // maxJSONBody caps the JSON request bodies of /api/explain, /api/ask,
-// /api/screenshot/release and /api/memoir/check.
+// /api/screenshot/release, /api/memoir/check and /api/paraphrase.
 const maxJSONBody = 5 * 1024 * 1024
 
 // writeJSON serialises v as JSON with Cache-Control: no-store.

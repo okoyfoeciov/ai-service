@@ -94,7 +94,7 @@ func TestLoopbackGuard(t *testing.T) {
 // handler that would spend an account.
 func TestLoopbackGuardCoversPosts(t *testing.T) {
 	s := &Server{}
-	for _, path := range []string{"/api/transcribe/stream", "/api/explain", "/api/ask", "/api/screenshot", "/api/screenshot/release", "/api/memoir/check"} {
+	for _, path := range []string{"/api/transcribe/stream", "/api/explain", "/api/ask", "/api/screenshot", "/api/screenshot/release", "/api/memoir/check", "/api/paraphrase"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
 		req.Host = "127.0.0.1:8770"
 		req.Header.Set("Origin", "https://evil.example")
@@ -742,6 +742,8 @@ func TestBilledRoutesDemandTheClientsContentType(t *testing.T) {
 		{"/api/screenshot/release", "text/plain;charset=UTF-8"},
 		{"/api/screenshot/release", ""},
 		{"/api/memoir/check", "application/x-www-form-urlencoded"},
+		{"/api/paraphrase", "text/plain;charset=UTF-8"},
+		{"/api/paraphrase", ""},
 		{"/api/transcribe/stream", "text/plain"},
 		{"/api/transcribe/stream", ""},
 		{"/api/live", "text/plain"},

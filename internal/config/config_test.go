@@ -47,10 +47,12 @@ func clearAskEnv(t *testing.T) {
 	}
 }
 
-// clearMemoirEnv does the same for the variables that decide the Memoir route.
+// clearMemoirEnv does the same for the variables that decide the Memoir route,
+// and the paraphrase's, which falls back to Memoir's keys.
 func clearMemoirEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"MEMOIR_CLAUDE_API_KEY", "MEMOIR_OPENROUTER_API_KEY", "MEMOIR_MODEL", "MEMOIR_EFFORT", "MEMOIR_REASONING_EFFORT"} {
+	for _, k := range []string{"MEMOIR_CLAUDE_API_KEY", "MEMOIR_OPENROUTER_API_KEY", "MEMOIR_MODEL", "MEMOIR_EFFORT", "MEMOIR_REASONING_EFFORT",
+		"PARAPHRASE_CLAUDE_API_KEY", "PARAPHRASE_OPENROUTER_API_KEY"} {
 		t.Setenv(k, "")
 	}
 }
@@ -554,5 +556,61 @@ func TestTranscribeRouteNamesTheProviderAndModel(t *testing.T) {
 	if got := (Config{}).TranscribeRoute(); !strings.Contains(got, "ASSEMBLYAI_API_KEY") ||
 		!strings.Contains(got, "DEEPGRAM_API_KEY") {
 		t.Errorf("unconfigured route %q does not name both keys", got)
+	}
+}
+
+// The paraphrase takes its own keys, and Memoir's where its own is empty; the
+// models are fixed, so MEMOIR_MODEL does not reach it.
+func TestLoadParaphraseProvider(t *testing.T) {
+	cases := []struct {
+		name                       string
+		env                        map[string]string
+		wantProviders              string
+		wantClaude, wantOpenRouter string
+		wantMissing                bool
+	}{
+		{"no key", nil, "", "", "", true},
+		{"explain's and ask's keys are not used", map[string]string{"CLAUDE_API_KEY": "e", "ASK_OPENROUTER_API_KEY": "a"}, "", "", "", true},
+		{"memoir's keys", map[string]string{"MEMOIR_CLAUDE_API_KEY": "mc", "MEMOIR_OPENROUTER_API_KEY": "mo", "MEMOIR_MODEL": "claude-sonnet-5-5"},
+			"claude,openrouter", "mc", "mo", false},
+		{"its own keys win", map[string]string{"MEMOIR_CLAUDE_API_KEY": "mc", "PARAPHRASE_CLAUDE_API_KEY": "pc", "PARAPHRASE_OPENROUTER_API_KEY": "po"},
+			"claude,openrouter", "pc", "po", false},
+		{"one of its own", map[string]string{"PARAPHRASE_OPENROUTER_API_KEY": "po"}, "openrouter", "", "po", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTranscribeEnv(t)
+			clearExplainEnv(t)
+			clearAskEnv(t)
+			clearMemoirEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			c, missing, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(c.ParaphraseProviders, ","); got != tc.wantProviders {
+				t.Errorf("providers %q, want %q", got, tc.wantProviders)
+			}
+			if c.ParaphraseClaudeAPIKey != tc.wantClaude || c.ParaphraseOpenRouterAPIKey != tc.wantOpenRouter {
+				t.Errorf("keys %q %q, want %q %q", c.ParaphraseClaudeAPIKey, c.ParaphraseOpenRouterAPIKey, tc.wantClaude, tc.wantOpenRouter)
+			}
+			if got := strings.Contains(strings.Join(missing, "\n"), "PARAPHRASE_CLAUDE_API_KEY"); got != tc.wantMissing {
+				t.Errorf("missing %v, want paraphrase missing=%v", missing, tc.wantMissing)
+			}
+			if tc.wantMissing {
+				return
+			}
+			if c.ParaphraseProvider != c.ParaphraseProviders[0] {
+				t.Errorf("starts on %q", c.ParaphraseProvider)
+			}
+			if c.ParaphraseModelFor(ProviderClaude) != "claude-opus-5-6" || c.ParaphraseModelFor(ProviderOpenRouter) != "openai/gpt-6.2-sol" {
+				t.Errorf("models %q %q", c.ParaphraseModelFor(ProviderClaude), c.ParaphraseModelFor(ProviderOpenRouter))
+			}
+			if route := c.ParaphraseRoute(); !strings.Contains(route, "openai/gpt-6.2-sol, reasoning low, OpenAI fast tier") {
+				t.Errorf("route %q", route)
+			}
+		})
 	}
 }

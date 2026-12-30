@@ -7,8 +7,8 @@ import (
 )
 
 type fakeController struct {
-	transcribe, live, explain, ask, memoir           []string
-	currentT, currentL, currentE, currentA, currentM string
+	transcribe, live, explain, ask, memoir, paraphrase         []string
+	currentT, currentL, currentE, currentA, currentM, currentP string
 }
 
 func (f *fakeController) TranscribeProviders() []string { return f.transcribe }
@@ -62,6 +62,18 @@ func (f *fakeController) SetMemoirProvider(p string) bool {
 	for _, v := range f.memoir {
 		if v == p {
 			f.currentM = p
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeController) ParaphraseProviders() []string { return f.paraphrase }
+func (f *fakeController) ParaphraseProvider() string    { return f.currentP }
+func (f *fakeController) SetParaphraseProvider(p string) bool {
+	for _, v := range f.paraphrase {
+		if v == p {
+			f.currentP = p
 			return true
 		}
 	}
@@ -124,6 +136,8 @@ func TestProviderLabels(t *testing.T) {
 		{PickAsk, config.ProviderOpenRouter, "OpenRouter GPT-6.2 Sol (search + fetch, thinking medium)"},
 		{PickMemoir, config.ProviderClaude, "Claude Platform (thinking medium)"},
 		{PickMemoir, config.ProviderOpenRouter, "OpenRouter GPT-6.1 Terra (flex, thinking low)"},
+		{PickParaphrase, config.ProviderClaude, "Claude Platform Opus 5.6 (thinking medium)"},
+		{PickParaphrase, config.ProviderOpenRouter, "OpenRouter GPT-6.2 Sol (fast, thinking low)"},
 	}
 	for _, tc := range cases {
 		if got := providerLabel(tc.kind, tc.provider); got != tc.want {
@@ -161,5 +175,25 @@ func TestSetProviderMemoir(t *testing.T) {
 	}
 	if setProvider(c, PickMemoir, config.ProviderDeepgram) {
 		t.Error("selected a Memoir provider that has no key")
+	}
+}
+
+// The paraphrase has its own section, last in the menu, and its own choice:
+// picking there leaves the writing check's provider alone.
+func TestParaphrasePicker(t *testing.T) {
+	both := []string{config.ProviderClaude, config.ProviderOpenRouter}
+	c := &fakeController{memoir: both, currentM: config.ProviderClaude, paraphrase: both, currentP: config.ProviderClaude}
+	sections := pickerSections(c)
+	if len(sections) != 2 || sections[1].kind != PickParaphrase || sections[1].title != "Paraphrase with" || sections[1].current != config.ProviderClaude {
+		t.Fatalf("sections %+v", sections)
+	}
+	if !setProvider(c, PickParaphrase, config.ProviderOpenRouter) || c.currentP != config.ProviderOpenRouter || c.currentM != config.ProviderClaude {
+		t.Errorf("paraphrase %q memoir %q", c.currentP, c.currentM)
+	}
+	if setProvider(c, PickParaphrase, config.ProviderDeepgram) {
+		t.Error("selected a paraphrase provider that has no key")
+	}
+	if got := pickerSections(&fakeController{paraphrase: both[:1]}); got != nil {
+		t.Errorf("one paraphrase choice gave a picker: %+v", got)
 	}
 }

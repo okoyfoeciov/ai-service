@@ -35,11 +35,11 @@ func TestPromptParity(t *testing.T) {
 
 // TestTagShape: every request gets a seven-character K-prefixed marker that
 // does not occur in the content. Collision avoidance is best-effort here; the
-// loop in newTag is what guarantees it.
+// loop in NewTag is what guarantees it.
 func TestTagShape(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		content := "entry K4FZZZX entry"
-		tag := newTag(content)
+		tag := NewTag(content)
 		if strings.Contains(content, tag) {
 			t.Fatalf("tag %q collides with content", tag)
 		}
@@ -246,7 +246,7 @@ func TestConversationTagAvoidsTurns(t *testing.T) {
 	turns := []Turn{{Question: "q", Answer: "a"}}
 	conv := renderConversation(turns)
 	for i := 0; i < 50; i++ {
-		tag := newTag("entry\n" + conv)
+		tag := NewTag("entry\n" + conv)
 		if strings.Contains(conv, tag) {
 			t.Fatal("tag collides")
 		}

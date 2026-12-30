@@ -185,10 +185,10 @@ func renderConversation(turns []Turn) string {
 	return b.String()
 }
 
-// newTag makes one per-request fence marker. Never sanitise the content to avoid
+// NewTag makes one per-request fence marker. Never sanitise the content to avoid
 // a collision: altering the text the model proofreads would break verbatim
 // `original` spans against the editor. Draw a new tag instead.
-func newTag(content string) string {
+func NewTag(content string) string {
 	const syms = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	for {
 		var b [7]byte
@@ -206,7 +206,7 @@ func newTag(content string) string {
 }
 
 // buildWithTag renders checkTmpl with an explicit tag (the parity test uses it;
-// production passes newTag).
+// production passes NewTag).
 func buildWithTag(content, tag string) string {
 	s := strings.ReplaceAll(checkTmpl, "__TAG__", tag)
 	return strings.ReplaceAll(s, "__CONTENT__", content)
@@ -236,7 +236,7 @@ func buildConversationWithTag(content string, turns []Turn, tag, ctag string) st
 
 // BuildCheckPrompt renders the proofreading prompt for a whole journal entry.
 func BuildCheckPrompt(content string) string {
-	return buildWithTag(content, newTag(content))
+	return buildWithTag(content, NewTag(content))
 }
 
 // BuildCheckPromptInConversation renders the prompt for an entry that is the
@@ -247,8 +247,8 @@ func BuildCheckPromptInConversation(content string, turns []Turn) string {
 		return BuildCheckPrompt(content)
 	}
 	conv := renderConversation(turns)
-	tag := newTag(content + "\n" + conv)
-	ctag := newTag(content + "\n" + conv + "\n" + tag)
+	tag := NewTag(content + "\n" + conv)
+	ctag := NewTag(content + "\n" + conv + "\n" + tag)
 	return buildConversationWithTag(content, turns, tag, ctag)
 }
 

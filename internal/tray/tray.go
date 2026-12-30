@@ -42,6 +42,7 @@ const (
 	PickExplain    = "explain"
 	PickAsk        = "ask"
 	PickMemoir     = "memoir"
+	PickParaphrase = "paraphrase"
 )
 
 // Controller is the part of *server.Server the pickers need.
@@ -61,6 +62,9 @@ type Controller interface {
 	MemoirProviders() []string
 	MemoirProvider() string
 	SetMemoirProvider(string) bool
+	ParaphraseProviders() []string
+	ParaphraseProvider() string
+	SetParaphraseProvider(string) bool
 }
 
 // section is one picker group in the menu.
@@ -121,6 +125,15 @@ func pickerSections(c Controller) []section {
 			current:   c.MemoirProvider(),
 		})
 	}
+	if providers := c.ParaphraseProviders(); len(providers) > 1 {
+		sections = append(sections, section{
+			kind:      PickParaphrase,
+			title:     "Paraphrase with",
+			tip:       "The provider /api/paraphrase uses",
+			providers: providers,
+			current:   c.ParaphraseProvider(),
+		})
+	}
 	return sections
 }
 
@@ -171,6 +184,13 @@ func providerLabel(kind, provider string) string {
 		case config.ProviderOpenRouter:
 			return "OpenRouter GPT-6.1 Terra (flex, " + thinking(config.OpenRouterMemoirReasoningEffort) + ")"
 		}
+	case PickParaphrase:
+		switch provider {
+		case config.ProviderClaude:
+			return "Claude Platform Opus 5.6 (" + thinking(config.ClaudeEffort) + ")"
+		case config.ProviderOpenRouter:
+			return "OpenRouter GPT-6.2 Sol (fast, " + thinking(config.OpenRouterParaphraseReasoningEffort) + ")"
+		}
 	}
 	return provider
 }
@@ -187,6 +207,8 @@ func setProvider(c Controller, kind, provider string) bool {
 		return c.SetAskProvider(provider)
 	case PickMemoir:
 		return c.SetMemoirProvider(provider)
+	case PickParaphrase:
+		return c.SetParaphraseProvider(provider)
 	}
 	return false
 }

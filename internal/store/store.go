@@ -1,7 +1,7 @@
 // Package store is ai-service's cache: one on-disk SQLite file of key/value
 // rows, each with an optional expiry. internal/mw keeps Merriam-Webster lookups
 // under "mw:<word>" for 30 days; main keeps each tray picker's choice under
-// "<route>:provider" (transcribe, live, explain, ask, memoir) with no expiry.
+// "<route>:provider" (transcribe, live, explain, ask, memoir, paraphrase) with no expiry.
 // Pure-Go driver
 // (modernc.org/sqlite), so the binary needs no cgo.
 package store

@@ -1,9 +1,9 @@
 // Command ai-service is the localhost LLM backend for comart (its Chrome
 // extension: word explanations and pronunciations; its desktop app: those,
-// transcription, live captions, the writing check, Ask and screenshots) and
-// Cairn (its Memoir tab: proofreading; its EPUB reader: explanations and
-// pronunciations). It binds to loopback and nothing fronts it, so loopback is
-// the trust boundary.
+// transcription, live captions, the writing check, the paraphrase, Ask and
+// screenshots) and Cairn (its Memoir tab: proofreading; its EPUB reader:
+// explanations and pronunciations). It binds to loopback and nothing fronts
+// it, so loopback is the trust boundary.
 // run.sh starts it under the launchd agent (macOS) or systemd user unit
 // (Linux) that install.sh writes.
 package main
@@ -84,6 +84,7 @@ func main() {
 		{tray.PickExplain, cfg.ExplainProviders, app.SetExplainProvider, &cfg.ExplainProvider},
 		{tray.PickAsk, cfg.AskProviders, app.SetAskProvider, &cfg.AskProvider},
 		{tray.PickMemoir, cfg.MemoirProviders, app.SetMemoirProvider, &cfg.MemoirProvider},
+		{tray.PickParaphrase, cfg.ParaphraseProviders, app.SetParaphraseProvider, &cfg.ParaphraseProvider},
 	} {
 		if len(route.providers) < 2 {
 			continue
@@ -151,6 +152,7 @@ func main() {
 	log.Printf("explain route: %s", cfg.ExplainRoute())
 	log.Printf("ask route: %s", cfg.AskRoute())
 	log.Printf("memoir route: %s", cfg.MemoirRoute())
+	log.Printf("paraphrase route: %s", cfg.ParaphraseRoute())
 	log.Printf("ai-service listening on http://%s  (cache: %s)", cfg.ListenAddr, dbPath)
 
 	// ListenAndServe blocks, so it runs beside the tray event loop. On macOS

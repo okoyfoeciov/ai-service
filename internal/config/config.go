@@ -3,13 +3,14 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strings"
 )
 
 // Providers that can serve /api/transcribe/stream and /api/live (the first two),
-// and /api/explain, /api/ask and /api/memoir/check (the others). Each route may have every configured provider enabled at
+// and /api/explain, /api/ask, /api/memoir/check and /api/paraphrase (the others). Each route may have every configured provider enabled at
 // once; the tray picker selects the active one.
 const (
 	ProviderAssemblyAI = "assemblyai"
@@ -95,6 +96,22 @@ type Config struct {
 	// entry of MemoirProviders, unless main restores a selection saved by the
 	// tray picker.
 	MemoirProvider string
+
+	// Paraphrase (/api/paraphrase, comart's transcript card) runs on Claude
+	// Platform or OpenRouter (GPT-6.2 Sol). Both may be configured at once; the
+	// tray picker then chooses which one answers. Each key left empty is the
+	// Memoir route's (resolveParaphrase): the two buttons sit side by side on
+	// one card and read the same text.
+	ParaphraseClaudeAPIKey     string
+	ParaphraseOpenRouterAPIKey string
+	// ParaphraseProviders lists every configured paraphrase provider in a fixed
+	// order (Claude, OpenRouter). It is empty when no key is set.
+	ParaphraseProviders []string
+	// ParaphraseProvider is the provider /api/paraphrase starts on: the first
+	// entry of ParaphraseProviders, unless main restores a selection saved by
+	// the tray picker.
+	ParaphraseProvider string
+
 	// LiveProviders lists the recognizers /api/live can use, in a fixed order
 	// (Deepgram, AssemblyAI), from the same two keys as /api/transcribe/stream.
 	// LiveProvider is the one it starts on, unless main restores a selection
@@ -113,10 +130,11 @@ type Config struct {
 // every tray switch must answer with the same model and the same reasoning
 // depth.
 const (
-	defaultOpenRouterExplainModel = "openai/gpt-6.2-sol"
-	defaultOpenRouterAskModel     = "openai/gpt-6.2-sol"
-	defaultOpenRouterMemoirModel  = "openai/gpt-6.1-terra"
-	defaultClaudeModel            = "claude-opus-5-6"
+	defaultOpenRouterExplainModel    = "openai/gpt-6.2-sol"
+	defaultOpenRouterAskModel        = "openai/gpt-6.2-sol"
+	defaultOpenRouterMemoirModel     = "openai/gpt-6.1-terra"
+	defaultOpenRouterParaphraseModel = "openai/gpt-6.2-sol"
+	defaultClaudeModel               = "claude-opus-5-6"
 
 	// ClaudeEffort is Claude's output_config.effort (low, medium, high, xhigh
 	// or max), the only thinking control a Claude model takes. Current models
@@ -132,6 +150,9 @@ const (
 	// /api/memoir/check. In the 2026-11-16 proofreading benchmark low caught as
 	// many mistakes as medium, at less cost and time.
 	OpenRouterMemoirReasoningEffort = "low"
+	// OpenRouterParaphraseReasoningEffort is GPT-6.2 Sol's thinking level on
+	// /api/paraphrase: explain's, because the reader waits for a few sentences.
+	OpenRouterParaphraseReasoningEffort = "low"
 	// OpenRouterAskReasoningEffort is the Ask model's thinking level
 	// (reasoning.effort) on GPT-6.2 Sol. It is one step above explain's low:
 	// an Ask answer reasons over picked passages, earlier rounds and web
@@ -196,6 +217,9 @@ func Load() (Config, []string, error) {
 		MemoirClaudeAPIKey:     os.Getenv("MEMOIR_CLAUDE_API_KEY"),
 		MemoirOpenRouterAPIKey: os.Getenv("MEMOIR_OPENROUTER_API_KEY"),
 		MemoirModel:            os.Getenv("MEMOIR_MODEL"),
+
+		ParaphraseClaudeAPIKey:     os.Getenv("PARAPHRASE_CLAUDE_API_KEY"),
+		ParaphraseOpenRouterAPIKey: os.Getenv("PARAPHRASE_OPENROUTER_API_KEY"),
 	}
 
 	// Parakeet was removed. Ignoring a leftover URL silently would leave a
@@ -250,12 +274,14 @@ func Load() (Config, []string, error) {
 	if err := c.resolveMemoir(); err != nil {
 		return c, nil, err
 	}
+	c.resolveParaphrase()
 
 	var missing []string
 	for _, k := range []struct{ name, val string }{
 		{"OPENROUTER_API_KEY or CLAUDE_API_KEY", c.ExplainProvider},
 		{"ASK_CLAUDE_API_KEY or ASK_OPENROUTER_API_KEY", c.AskProvider},
 		{"MEMOIR_CLAUDE_API_KEY or MEMOIR_OPENROUTER_API_KEY", c.MemoirProvider},
+		{"PARAPHRASE_CLAUDE_API_KEY or PARAPHRASE_OPENROUTER_API_KEY", c.ParaphraseProvider},
 	} {
 		if k.val == "" {
 			missing = append(missing, k.name)
@@ -380,6 +406,35 @@ func (c Config) MemoirModelFor(provider string) string {
 		return c.MemoirModel
 	case ProviderOpenRouter:
 		return defaultOpenRouterMemoirModel
+	}
+	return ""
+}
+
+// resolveParaphrase collects the /api/paraphrase providers. A key of its own
+// wins; an empty one falls back to the Memoir route's key for the same
+// provider, so the paraphrase works wherever the writing check does. The model
+// is fixed per provider: MEMOIR_MODEL does not reach this route.
+func (c *Config) resolveParaphrase() {
+	c.ParaphraseClaudeAPIKey = cmp.Or(c.ParaphraseClaudeAPIKey, c.MemoirClaudeAPIKey)
+	c.ParaphraseOpenRouterAPIKey = cmp.Or(c.ParaphraseOpenRouterAPIKey, c.MemoirOpenRouterAPIKey)
+	if c.ParaphraseClaudeAPIKey != "" {
+		c.ParaphraseProviders = append(c.ParaphraseProviders, ProviderClaude)
+	}
+	if c.ParaphraseOpenRouterAPIKey != "" {
+		c.ParaphraseProviders = append(c.ParaphraseProviders, ProviderOpenRouter)
+	}
+	if len(c.ParaphraseProviders) > 0 {
+		c.ParaphraseProvider = c.ParaphraseProviders[0]
+	}
+}
+
+// ParaphraseModelFor returns the fixed model id for provider.
+func (c Config) ParaphraseModelFor(provider string) string {
+	switch provider {
+	case ProviderClaude:
+		return defaultClaudeModel
+	case ProviderOpenRouter:
+		return defaultOpenRouterParaphraseModel
 	}
 	return ""
 }
@@ -537,6 +592,29 @@ func memoirProviderName(provider string) string {
 		return "OpenRouter GPT-6.1 Terra"
 	}
 	return provider
+}
+
+// ParaphraseRoute is one line saying where /api/paraphrase goes, for the
+// startup log.
+func (c Config) ParaphraseRoute() string {
+	var parts []string
+	for _, p := range c.ParaphraseProviders {
+		switch p {
+		case ProviderClaude:
+			parts = append(parts, fmt.Sprintf("Claude Platform, model %s, effort %s", c.ParaphraseModelFor(p), ClaudeEffort))
+		case ProviderOpenRouter:
+			parts = append(parts, fmt.Sprintf("OpenRouter, model %s, reasoning %s, OpenAI fast tier", c.ParaphraseModelFor(p), OpenRouterParaphraseReasoningEffort))
+		}
+	}
+	switch len(parts) {
+	case 0:
+		return "none (no PARAPHRASE_ or MEMOIR_ key is set)"
+	case 1:
+		return parts[0]
+	}
+	// explain's names: the same two choices.
+	return strings.Join(parts, " and ") +
+		fmt.Sprintf(" (%d choices; tray picker, starting on %s)", len(parts), explainProviderName(c.ParaphraseProvider))
 }
 
 func env(key, def string) string {

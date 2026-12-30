@@ -383,6 +383,15 @@ else
     say "[d] ai-service.env: MEMOIR_OPENROUTER_API_KEY is set — /api/memoir/check runs on OpenRouter GPT-6.1 Terra (flex)"
     say "[d] add MEMOIR_CLAUDE_API_KEY by hand to add the Claude choice and the Memoir picker"
   fi
+  # The paraphrase asks for nothing: an empty PARAPHRASE_ key is the Memoir one
+  # (resolveParaphrase).
+  if ! env_set PARAPHRASE_CLAUDE_API_KEY && ! env_set PARAPHRASE_OPENROUTER_API_KEY; then
+    if env_set MEMOIR_CLAUDE_API_KEY || env_set MEMOIR_OPENROUTER_API_KEY; then
+      say "[d] ai-service.env: no PARAPHRASE_ key — /api/paraphrase uses the Memoir key(s)"
+    else
+      say "[d] ai-service.env: no PARAPHRASE_ or MEMOIR_ key — /api/paraphrase stays unconfigured"
+    fi
+  fi
 fi
 
 # --- e. service definition ---------------------------------------------------

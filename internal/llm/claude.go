@@ -25,12 +25,12 @@ type ClaudeConfig struct {
 	// Effort is output_config.effort (low … max), how much the model thinks.
 	// Empty leaves the model's own default, which differs between models.
 	Effort string
-	// Route says which route this client serves ("explain", "ask", "memoir"),
+	// Route says which route this client serves ("explain", "ask", "memoir", "paraphrase"),
 	// for the log only: Claude clients with the same model would otherwise log
 	// identical lines.
 	Route string
 	// WebSearch enables Claude's server-side web search tool. Only /api/ask
-	// sets it; Explain and Memoir must not.
+	// sets it; the other routes must not.
 	WebSearch bool
 	// WebSearchMaxUses caps searches in one turn. Set it whenever WebSearch is on:
 	// it is sent as it is, and the API's minimum is 1.

@@ -5,7 +5,8 @@ One Go binary on `127.0.0.1:8770` (JSON and SSE, and binary frames on
 comart Chrome extension (`~/comart/chrome`: explanations and
 pronunciations), comart's desktop app (`~/comart`: transcription through
 `POST /api/transcribe/stream`, live captions through `POST /api/live`,
-explanations, pronunciations, the writing check, Ask and screenshots) and
+explanations, pronunciations, the writing check, the paraphrase, Ask and
+screenshots) and
 Cairn (`~/cairn`: its Memoir tab, and its EPUB reader's explanations and
 pronunciations).
 `README.md` is the full guide: install, service
@@ -29,7 +30,7 @@ each per request). OpenRouter Ask runs on OpenRouter's Responses API
 (`/api/v1/responses`, `internal/llm/responses.go`), not chat completions: only
 its stream marks when a server-side search or fetch starts and ends, which
 `/api/ask` forwards as `search` SSE events for the card's "Searching the web…".
-Explain and Memoir stay on chat completions. When `BRAVE_SEARCH_API_KEY` is set, **every** Ask choice also
+Explain, Memoir and the paraphrase stay on chat completions. When `BRAVE_SEARCH_API_KEY` is set, **every** Ask choice also
 carries the native client tools `search_images` and `show_images`: the main
 model decides whether to call them, Brave returns ten filtered candidates
 (Claude sees the top five as image blocks; OpenRouter sees ten metadata rows),
@@ -39,7 +40,11 @@ Claude Platform or OpenRouter (GPT-6.1 Terra on OpenAI's flex tier, standard
 tier as fallback), with its own tray picker when both keys are set. Every
 Memoir variable starts with `MEMOIR_` (`MEMOIR_CLAUDE_API_KEY`,
 `MEMOIR_OPENROUTER_API_KEY`; plain `CLAUDE_API_KEY` and `OPENROUTER_API_KEY`
-are `/api/explain`'s); the ask
+are `/api/explain`'s). `/api/paraphrase` (comart's transcript card) runs on
+Claude Platform or OpenRouter (GPT-6.2 Sol, explain's endpoints), with its own
+tray picker; its keys `PARAPHRASE_CLAUDE_API_KEY` and
+`PARAPHRASE_OPENROUTER_API_KEY` are optional, and an empty one falls back to
+the matching `MEMOIR_` key. The ask
 keys are `ASK_CLAUDE_API_KEY` and `ASK_OPENROUTER_API_KEY`;
 `BRAVE_SEARCH_API_KEY` is optional and adds the Ask image tools; the
 transcription
@@ -59,7 +64,7 @@ window hands its MediaRecorder chunks to its Electron main process over IPC,
 because Chromium refuses a streaming `fetch` upload over HTTP/1.1 from a page.
 There is no WebSocket transport: `GET /api/transcribe/ws` was removed on
 2026-11-22. The tray (`internal/tray`) has
-**Transcribe with**, **Live captions with**, **Explain with**, **Ask with** and **Memoir with**
+**Transcribe with**, **Live captions with**, **Explain with**, **Ask with**, **Memoir with** and **Paraphrase with**
 sections, each shown only when that route has more than one configured
 provider. Every LLM entry's label ends with its thinking effort, read from
 `internal/config` ("thinking medium", "thinking low"). Linux's tray is a small
@@ -74,16 +79,19 @@ batch fallback: a provider must implement streaming. A live captions provider is
 a `liveSTT` function that says final and interim words, chosen by name in `runLiveSTT`, plus its `LiveProviders`
 entry, `liveProviderName` and `providerLabel`. To add an explain provider,
 extend `resolveExplain` and `newExplainLLMs` and add its `providerLabel`; the
-ask and Memoir routes follow the same pattern in `resolveAsk`/`newAskLLMs` and
-`resolveMemoir`/`newMemoirLLMs`.
+ask, Memoir and paraphrase routes follow the same pattern in
+`resolveAsk`/`newAskLLMs`, `resolveMemoir`/`newMemoirLLMs` and
+`resolveParaphrase`/`newParaphraseLLMs`.
 
 Every `/api/explain` request logs provider, model, status, outcome, item count,
 pronunciation lookups and duration; `/api/ask` logs provider, model, status,
 outcome, item, context, earlier-round and screenshot counts, and duration;
 `/api/live` logs one line when a session ends; `/api/memoir/check` logs
-provider, model, status, outcome, issue count, conversation turns (when sent) and duration. Tray switches log
+provider, model, status, outcome, issue count, conversation turns (when sent) and duration;
+`/api/paraphrase` logs provider, model, status, outcome and duration. Tray switches log
 `transcribe provider: … (tray)` / `live provider: … (tray)` / `explain provider: … (tray)` /
-`ask provider: … (tray)` / `memoir provider: … (tray)`.
+`ask provider: … (tray)` / `memoir provider: … (tray)` /
+`paraphrase provider: … (tray)`.
 
 ## This is a BACKEND. The front ends live elsewhere.
 
@@ -133,7 +141,8 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   the client's camera cap; images are scaled to a 1200px long edge. The systemd
   unit must keep the Screenshots directory in `ReadWritePaths=` or the PNG is
   left on disk. Memoir's
-  `/api/memoir/check` and comart's streaming transcription route
+  `/api/memoir/check`, the transcript card's paraphrase
+  (`POST /api/paraphrase`, 2026-12-30: `paraphrase.go`) and comart's streaming transcription route
   (`POST /api/transcribe/stream`; live on both providers) and its
   live captions (`POST /api/live`, 2026-12-22: `live.go`, `live_radio.go`,
   `live_stt.go`, `live_assemblyai.go`; the PC's sound, 2026-12-23: `live_pc.go`) are
@@ -160,11 +169,13 @@ provider, model, status, outcome, issue count, conversation turns (when sent) an
   settings (except `MEMOIR_MODEL`, the model of Memoir's Claude choice): Claude effort `medium`, OpenRouter explain `reasoning.effort: low`
   (GPT-6.2 Sol), OpenRouter ask
   `reasoning.effort: medium` (GPT-6.2 Sol), OpenRouter Memoir
-  `reasoning.effort: low` (GPT-6.1 Terra), and Claude
+  `reasoning.effort: low` (GPT-6.1 Terra), OpenRouter paraphrase
+  `reasoning.effort: low` (GPT-6.2 Sol), and Claude
   ask always with the basic direct web search and fetch tools (max 2 of
   each).
-- `internal/prompt/part1.txt`, `part2.txt`, `task.txt` and
-  `internal/memoir/check.txt` are product prompts. `TestPromptParity` pins
+- `internal/prompt/part1.txt`, `part2.txt`, `task.txt`,
+  `internal/memoir/check.txt` and `internal/paraphrase/prompt.txt` are product
+  prompts. `TestPromptParity` pins
   `check.txt` by hash. Do not edit it in passing.
 - The explain prompt is laid out for prompt caching: every fixed byte first
   (`part1.txt` + `part2.txt`, ~9,000 tokens of rules), then the request (chosen

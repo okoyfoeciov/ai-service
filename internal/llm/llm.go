@@ -1,6 +1,7 @@
 // Package llm streams a model's answer, calling onText for every fragment as it
 // arrives. It has three clients. Client runs OpenRouter's chat completions, for
-// /api/explain (GPT-6.2 Sol) and /api/memoir/check (GPT-6.1 Terra). Responses
+// /api/explain and /api/paraphrase (GPT-6.2 Sol) and /api/memoir/check (GPT-6.1
+// Terra). Responses
 // (responses.go) runs OpenRouter's Responses API, for /api/ask, because only
 // that stream reports server-side searches as they run. Claude (claude.go) runs
 // the Messages API, for any route.
@@ -54,7 +55,7 @@ func (r Result) UserMessage() string {
 	return "Provider error (" + r.Code + ")."
 }
 
-// Streamer is what /api/explain and /api/memoir/check need from a model client:
+// Streamer is what every route but /api/ask needs from a model client:
 // Client and Claude both satisfy it.
 type Streamer interface {
 	Stream(ctx context.Context, prompt string, onText func(string)) Result

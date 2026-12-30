@@ -38,8 +38,8 @@ func (s *Server) SetMemoirProvider(provider string) bool {
 	return pickProvider(&s.memoirProvider, s.memoirProviders, provider)
 }
 
-// memoirComplete runs one prompt to completion, collecting streamed fragments.
-func memoirComplete(r *http.Request, streamer llm.Streamer, prompt string) (string, llm.Result) {
+// complete runs one prompt to completion, collecting streamed fragments.
+func complete(r *http.Request, streamer llm.Streamer, prompt string) (string, llm.Result) {
 	var sb strings.Builder
 	res := streamer.Stream(r.Context(), prompt, func(t string) { sb.WriteString(t) })
 	return sb.String(), res
@@ -108,7 +108,7 @@ func (s *Server) handleMemoirCheck(w http.ResponseWriter, r *http.Request) {
 
 	turns, dropped := memoir.FitConversation(body.Context, memoir.ConversationMaxChars)
 	contextTurns, contextDropped = len(turns), dropped
-	rawText, res := memoirComplete(r, streamer, memoir.BuildCheckPromptInConversation(body.Content, turns))
+	rawText, res := complete(r, streamer, memoir.BuildCheckPromptInConversation(body.Content, turns))
 	if !res.OK {
 		if r.Context().Err() != nil {
 			outcome = "client_gone"

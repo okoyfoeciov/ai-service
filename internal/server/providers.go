@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 )
 
-// The five routes' provider choices share these two helpers. config.Load finds
+// The six routes' provider choices share these two helpers. config.Load finds
 // a route's providers and its default; the tray picker may change the choice
 // while requests are running, hence the atomic.
 
